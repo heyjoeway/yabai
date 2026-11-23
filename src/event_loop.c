@@ -1199,14 +1199,21 @@ static EVENT_HANDLER(MOUSE_UP)
         struct window_node *a_node = view_find_window_node(src_view, g_mouse_state.window->id);
         struct window_node *b_node = window ? view_find_window_node(dst_view, window->id) : NULL;
 
-        if (a_node && b_node && a_node != b_node) {
-            if (g_mouse_state.feedback_node) {
-                g_mouse_state.feedback_node->insert_dir = 0;
-                insert_feedback_destroy(g_mouse_state.feedback_node);
-                g_mouse_state.feedback_node = NULL;
-            }
+        //
+        // NOTE: a stacked window dropped onto an edge of its own stack splits it out of the stack.
+        //
+        bool same_stack = a_node && a_node == b_node && a_node->window_count > 1 && src_view->layout == VIEW_BSP;
+        enum mouse_drop_action drop_action = (a_node && b_node && (a_node != b_node || same_stack))
+                                           ? mouse_determine_drop_action(&g_mouse_state, a_node, window, point)
+                                           : MOUSE_DROP_ACTION_NONE;
 
-            enum mouse_drop_action drop_action = mouse_determine_drop_action(&g_mouse_state, a_node, window, point);
+        if (g_mouse_state.feedback_node) {
+            g_mouse_state.feedback_node->insert_dir = 0;
+            insert_feedback_destroy(g_mouse_state.feedback_node);
+            g_mouse_state.feedback_node = NULL;
+        }
+
+        if (a_node && b_node && (a_node != b_node || (same_stack && drop_action != MOUSE_DROP_ACTION_NONE))) {
             switch (drop_action) {
             case MOUSE_DROP_ACTION_STACK: {
                 mouse_drop_action_stack(&g_window_manager, src_view, g_mouse_state.window, dst_view, window);
@@ -1305,14 +1312,18 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
         struct window_node *a_node = view_find_window_node(src_view, g_mouse_state.window->id);
         struct window_node *b_node = window ? view_find_window_node(dst_view, window->id) : NULL;
 
-        if (a_node && b_node && a_node != b_node) {
+        bool same_stack = a_node && a_node == b_node && a_node->window_count > 1 && src_view->layout == VIEW_BSP;
+        enum mouse_drop_action drop_action = (a_node && b_node && (a_node != b_node || same_stack))
+                                           ? mouse_determine_drop_action(&g_mouse_state, a_node, window, point)
+                                           : MOUSE_DROP_ACTION_NONE;
+
+        if (a_node && b_node && (a_node != b_node || (same_stack && drop_action != MOUSE_DROP_ACTION_NONE))) {
             if (g_mouse_state.feedback_node && g_mouse_state.feedback_node != b_node) {
                 g_mouse_state.feedback_node->insert_dir = 0;
                 insert_feedback_destroy(g_mouse_state.feedback_node);
             }
 
             int insert_dir = 0;
-            enum mouse_drop_action drop_action = mouse_determine_drop_action(&g_mouse_state, a_node, window, point);
             switch (drop_action) {
             case MOUSE_DROP_ACTION_STACK: {
                 insert_dir = STACK;
@@ -1342,7 +1353,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
                 insert_feedback_show(b_node);
                 g_mouse_state.feedback_node = b_node;
             }
-        } else if (!b_node) {
+        } else if (!b_node || same_stack) {
             if (g_mouse_state.feedback_node) {
                 g_mouse_state.feedback_node->insert_dir = 0;
                 insert_feedback_destroy(g_mouse_state.feedback_node);

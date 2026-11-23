@@ -117,6 +117,12 @@ enum mouse_drop_action mouse_determine_drop_action(struct mouse_state *ms, struc
 
     if ((CGRectContainsPoint(c, wp)) && (src_node->window_count == 1)) {
         return ms->drop_action == MOUSE_MODE_STACK ? MOUSE_DROP_ACTION_STACK : MOUSE_DROP_ACTION_SWAP;
+    } else if ((CGRectContainsPoint(c, wp)) && (window_node_contains_window(src_node, dst_window->id))) {
+        //
+        // NOTE: dropping a stacked window onto the center of its own stack does nothing;
+        // only the edges split the stack.
+        //
+        return MOUSE_DROP_ACTION_NONE;
     } else if (triangle_contains_point(t, wp)) {
         return MOUSE_DROP_ACTION_WARP_TOP;
     } else if (triangle_contains_point(r, wp)) {
