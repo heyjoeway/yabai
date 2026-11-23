@@ -1127,6 +1127,82 @@ static EVENT_HANDLER(DISPLAY_RESIZED)
     event_signal_push(SIGNAL_DISPLAY_RESIZED, context);
 }
 
+//
+// NOTE: dragging a floating window (with the mouse modifier) over tiled windows shows the
+// usual drop zones, and dropping tiles it there. Plain title-bar drags still move it freely.
+//
+static struct window *mouse_floating_drop_target(CGPoint point, struct view **dst_view, struct window_node **dst_node)
+{
+    uint64_t cursor_sid = display_space_id(display_manager_point_display_id(point));
+    *dst_view = space_manager_find_view(&g_space_manager, cursor_sid);
+    *dst_node = NULL;
+    if (!*dst_view || (*dst_view)->layout != VIEW_BSP) return NULL;
+
+    struct window *window = window_manager_find_window_at_point_filtering_window(&g_window_manager, point, g_mouse_state.window->id);
+    if (!window || window == g_mouse_state.window) return NULL;
+
+    *dst_node = view_find_window_node(*dst_view, window->id);
+    return *dst_node ? window : NULL;
+}
+
+static void mouse_clear_feedback(void)
+{
+    if (g_mouse_state.feedback_node) {
+        g_mouse_state.feedback_node->insert_dir = 0;
+        insert_feedback_destroy(g_mouse_state.feedback_node);
+        g_mouse_state.feedback_node = NULL;
+    }
+}
+
+static void mouse_floating_drag_feedback(CGPoint point)
+{
+    struct view *dst_view;
+    struct window_node *b_node;
+    struct window *window = mouse_floating_drop_target(point, &dst_view, &b_node);
+
+    int insert_dir = 0;
+    if (window) {
+        switch (mouse_determine_drop_action(&g_mouse_state, NULL, window, point)) {
+        case MOUSE_DROP_ACTION_STACK:
+        case MOUSE_DROP_ACTION_SWAP:        insert_dir = STACK;     break;
+        case MOUSE_DROP_ACTION_WARP_TOP:    insert_dir = DIR_NORTH; break;
+        case MOUSE_DROP_ACTION_WARP_RIGHT:  insert_dir = DIR_EAST;  break;
+        case MOUSE_DROP_ACTION_WARP_BOTTOM: insert_dir = DIR_SOUTH; break;
+        case MOUSE_DROP_ACTION_WARP_LEFT:   insert_dir = DIR_WEST;  break;
+        case MOUSE_DROP_ACTION_NONE:                                break;
+        }
+    }
+
+    if (!insert_dir) {
+        mouse_clear_feedback();
+        return;
+    }
+
+    if (g_mouse_state.feedback_node && g_mouse_state.feedback_node != b_node) {
+        g_mouse_state.feedback_node->insert_dir = 0;
+        insert_feedback_destroy(g_mouse_state.feedback_node);
+    }
+
+    if (b_node->insert_dir != insert_dir) {
+        b_node->insert_dir = insert_dir;
+        insert_feedback_show(b_node);
+        g_mouse_state.feedback_node = b_node;
+    }
+}
+
+static void mouse_floating_drop(CGPoint point)
+{
+    mouse_clear_feedback();
+
+    struct view *dst_view;
+    struct window_node *b_node;
+    struct window *window = mouse_floating_drop_target(point, &dst_view, &b_node);
+    if (!window) return;
+
+    enum mouse_drop_action drop_action = mouse_determine_drop_action(&g_mouse_state, NULL, window, point);
+    mouse_drop_floating_window(&g_window_manager, dst_view, b_node, g_mouse_state.window, window, drop_action);
+}
+
 static EVENT_HANDLER(MOUSE_DOWN)
 {
     if (mission_control_is_active())                     goto out;
@@ -1183,7 +1259,12 @@ static EVENT_HANDLER(MOUSE_UP)
     debug("%s: %.2f, %.2f\n", __FUNCTION__, point.x, point.y);
 
     struct view *src_view = window_manager_find_managed_window(&g_window_manager, g_mouse_state.window);
-    if (!src_view) goto err;
+    if (!src_view) {
+        if (g_mouse_state.current_action == MOUSE_MODE_MOVE && mouse_window_can_tile_from_float(g_mouse_state.window)) {
+            mouse_floating_drop(point);
+        }
+        goto err;
+    }
 
     struct mouse_window_info info;
     mouse_window_info_populate(&g_mouse_state, &info);
@@ -1238,7 +1319,19 @@ static EVENT_HANDLER(MOUSE_UP)
             } break;
             }
         } else if (a_node) {
-            mouse_drop_no_target(&g_space_manager, &g_window_manager, src_view, dst_view, g_mouse_state.window, a_node);
+            //
+            // NOTE: with mouse_drop_float on, a tiled window dropped outside every drop zone on its
+            // own space (or on the center of its own stack) becomes floating where it was dropped.
+            //
+            bool should_float = g_mouse_state.drop_float &&
+                                src_view->sid == dst_view->sid &&
+                                (!b_node || (same_stack && drop_action == MOUSE_DROP_ACTION_NONE));
+
+            if (should_float) {
+                window_manager_make_window_floating(&g_space_manager, &g_window_manager, g_mouse_state.window, true, false);
+            } else {
+                mouse_drop_no_target(&g_space_manager, &g_window_manager, src_view, dst_view, g_mouse_state.window, a_node);
+            }
         }
     } else if (info.changed_position || info.changed_size) {
         mouse_drop_try_adjust_bsp_grid(&g_window_manager, src_view, g_mouse_state.window, &info);
@@ -1296,7 +1389,12 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
     }
 
     struct view *src_view = window_manager_find_managed_window(&g_window_manager, g_mouse_state.window);
-    if (!src_view) goto out;
+    if (!src_view) {
+        if (g_mouse_state.current_action == MOUSE_MODE_MOVE && mouse_window_can_tile_from_float(g_mouse_state.window)) {
+            mouse_floating_drag_feedback(point);
+        }
+        goto out;
+    }
 
     struct mouse_window_info info;
     mouse_window_info_populate(&g_mouse_state, &info);

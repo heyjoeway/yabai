@@ -115,9 +115,14 @@ enum mouse_drop_action mouse_determine_drop_action(struct mouse_state *ms, struc
     CGPoint b[3] = {{ f.size.width, f.size.height }, { 0.5f * f.size.width, 0.5f * f.size.height }, { 0.0f, f.size.height }};
     CGPoint l[3] = {{ 0.0f, f.size.height }, { 0.5f * f.size.width, 0.5f * f.size.height }, { 0.0f, 0.0f }};
 
-    if ((CGRectContainsPoint(c, wp)) && (src_node->window_count == 1)) {
+    //
+    // NOTE: src_node is NULL when the dragged window is floating; treat it as a lone window.
+    //
+    int src_window_count = src_node ? src_node->window_count : 1;
+
+    if ((CGRectContainsPoint(c, wp)) && (src_window_count == 1)) {
         return ms->drop_action == MOUSE_MODE_STACK ? MOUSE_DROP_ACTION_STACK : MOUSE_DROP_ACTION_SWAP;
-    } else if ((CGRectContainsPoint(c, wp)) && (window_node_contains_window(src_node, dst_window->id))) {
+    } else if ((CGRectContainsPoint(c, wp)) && src_node && (window_node_contains_window(src_node, dst_window->id))) {
         //
         // NOTE: dropping a stacked window onto the center of its own stack does nothing;
         // only the edges split the stack.
@@ -226,6 +231,58 @@ void mouse_drop_action_warp(struct window_manager *wm, struct view *src_view, st
     window_manager_animate_window_list(window_list, ts_buf_len(window_list));
 }
 
+bool mouse_window_can_tile_from_float(struct window *window)
+{
+    if (!window_check_flag(window, WINDOW_FLOAT))      return false;
+    if (!window_manager_is_window_eligible(window))   return false;
+    if (window_is_sticky(window->id))                 return false;
+    if (window_check_flag(window, WINDOW_MINIMIZE))   return false;
+    if (window->application->is_hidden)               return false;
+
+    return (window_is_standard(window) && window_level_is_standard(window) && window_can_move(window)) || window_check_rule_flag(window, WINDOW_RULE_MANAGED);
+}
+
+//
+// NOTE: tile a floating window by dropping it on a tiled window. The center joins that
+// window's stack (regardless of mouse_drop_action); an edge splits beside it.
+//
+void mouse_drop_floating_window(struct window_manager *wm, struct view *dst_view, struct window_node *dst_node, struct window *src_window, struct window *dst_window, enum mouse_drop_action action)
+{
+    if (action == MOUSE_DROP_ACTION_NONE) return;
+
+    if (action == MOUSE_DROP_ACTION_STACK || action == MOUSE_DROP_ACTION_SWAP) {
+        if (dst_node->window_count+1 >= NODE_MAX_WINDOW_COUNT) return;
+
+        window_clear_flag(src_window, WINDOW_FLOAT);
+        view_stack_window_node(dst_node, src_window);
+        window_manager_add_managed_window(wm, src_window, dst_view);
+        window_manager_adjust_layer(src_window, LAYER_BELOW);
+        scripting_addition_order_window(src_window->id, 1, dst_node->window_order[1]);
+
+        struct area area = dst_node->zoom ? dst_node->zoom->area : dst_node->area;
+        window_manager_animate_window((struct window_capture) { src_window, area.x, area.y, area.w, area.h });
+        return;
+    }
+
+    switch (action) {
+    case MOUSE_DROP_ACTION_WARP_TOP:    { dst_node->split = SPLIT_X; dst_node->child = CHILD_FIRST;  } break;
+    case MOUSE_DROP_ACTION_WARP_RIGHT:  { dst_node->split = SPLIT_Y; dst_node->child = CHILD_SECOND; } break;
+    case MOUSE_DROP_ACTION_WARP_BOTTOM: { dst_node->split = SPLIT_X; dst_node->child = CHILD_SECOND; } break;
+    case MOUSE_DROP_ACTION_WARP_LEFT:   { dst_node->split = SPLIT_Y; dst_node->child = CHILD_FIRST;  } break;
+    default: return;
+    }
+
+    window_clear_flag(src_window, WINDOW_FLOAT);
+    struct window_node *node = view_add_window_node_with_insertion_point(dst_view, src_window, dst_window->id);
+    window_manager_add_managed_window(wm, src_window, dst_view);
+
+    if (node) {
+        struct window_capture *window_list = NULL;
+        window_node_capture_windows(node, &window_list);
+        window_manager_animate_window_list(window_list, ts_buf_len(window_list));
+    }
+}
+
 void mouse_drop_no_target(struct space_manager *sm, struct window_manager *wm, struct view *src_view, struct view *dst_view, struct window *window, struct window_node *node)
 {
     if (src_view->sid == dst_view->sid) {
@@ -280,6 +337,7 @@ void mouse_state_init(struct mouse_state *state)
     state->action1     = MOUSE_MODE_MOVE;
     state->action2     = MOUSE_MODE_RESIZE;
     state->drop_action = MOUSE_MODE_SWAP;
+    state->drop_float  = false;
 }
 
 bool mouse_handler_begin(struct mouse_state *mouse_state, uint32_t mask)

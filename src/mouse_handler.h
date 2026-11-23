@@ -70,6 +70,7 @@ struct mouse_state
     enum mouse_mode action2;
     volatile uint8_t modifier;
     enum mouse_mode drop_action;
+    bool drop_float;
     enum mouse_mode current_action;
     CGPoint down_location;
     uint64_t last_moved_time;
@@ -104,6 +105,8 @@ enum mouse_drop_action mouse_determine_drop_action(struct mouse_state *ms, struc
 void mouse_drop_action_stack(struct window_manager *wm, struct view *src_view, struct window *src_window, struct view *dst_view, struct window *dst_window);
 void mouse_drop_action_swap(struct window_manager *wm, struct view *src_view, struct window_node *src_node, struct window *src_window, struct view *dst_view, struct window_node *dst_node, struct window *dst_window);
 void mouse_drop_action_warp(struct window_manager *wm, struct view *src_view, struct window_node *src_node, struct window *src_window, struct view *dst_view, struct window_node *dst_node, struct window *dst_window, enum window_node_split split, enum window_node_child child);
+bool mouse_window_can_tile_from_float(struct window *window);
+void mouse_drop_floating_window(struct window_manager *wm, struct view *dst_view, struct window_node *dst_node, struct window *src_window, struct window *dst_window, enum mouse_drop_action action);
 void mouse_drop_no_target(struct space_manager *sm, struct window_manager *wm, struct view *src_view, struct view *dst_view, struct window *window, struct window_node *node);
 void mouse_drop_try_adjust_bsp_grid(struct window_manager *wm, struct view *view, struct window *window, struct mouse_window_info *info);
 
