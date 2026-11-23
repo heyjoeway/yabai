@@ -71,6 +71,11 @@ struct mouse_state
     volatile uint8_t modifier;
     enum mouse_mode drop_action;
     bool drop_float;
+    bool shake_armed;
+    int shake_dir;
+    int shake_reversals;
+    float shake_extreme_x;
+    uint64_t shake_start_time;
     enum mouse_mode current_action;
     CGPoint down_location;
     uint64_t last_moved_time;

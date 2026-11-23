@@ -1128,6 +1128,80 @@ static EVENT_HANDLER(DISPLAY_RESIZED)
 }
 
 //
+// NOTE: "aero shake": shaking a floating window left/right while dragging it by its title bar
+// arms it, so it shows drop zones and tiles where it is dropped, like a modifier-drag does.
+//
+#define SHAKE_MIN_DISTANCE   40.0f  // px of travel between direction reversals
+#define SHAKE_REVERSALS      3      // reversals needed to arm
+#define SHAKE_WINDOW_SECONDS 1.0f   // all reversals must happen within this time
+
+static void mouse_shake_reset(float x)
+{
+    g_mouse_state.shake_armed = false;
+    g_mouse_state.shake_dir = 0;
+    g_mouse_state.shake_reversals = 0;
+    g_mouse_state.shake_extreme_x = x;
+    g_mouse_state.shake_start_time = 0;
+}
+
+static void mouse_shake_update(float x)
+{
+    if (g_mouse_state.shake_armed) return;
+
+    uint64_t now = read_os_timer();
+    float elapsed = g_mouse_state.shake_start_time
+                  ? ((float) (now - g_mouse_state.shake_start_time) / (float) read_os_freq())
+                  : 0.0f;
+
+    if (elapsed > SHAKE_WINDOW_SECONDS) {
+        mouse_shake_reset(x);
+        return;
+    }
+
+    float extreme = g_mouse_state.shake_extreme_x;
+    int dir = g_mouse_state.shake_dir;
+
+    if (dir == 0) {
+        if (x - extreme > SHAKE_MIN_DISTANCE || extreme - x > SHAKE_MIN_DISTANCE) {
+            g_mouse_state.shake_dir = x > extreme ? 1 : -1;
+            g_mouse_state.shake_extreme_x = x;
+            g_mouse_state.shake_start_time = now;
+        }
+    } else if ((dir == 1 && x > extreme) || (dir == -1 && x < extreme)) {
+        g_mouse_state.shake_extreme_x = x;
+    } else if ((dir == 1 && extreme - x > SHAKE_MIN_DISTANCE) || (dir == -1 && x - extreme > SHAKE_MIN_DISTANCE)) {
+        g_mouse_state.shake_dir = -dir;
+        g_mouse_state.shake_extreme_x = x;
+        if (++g_mouse_state.shake_reversals >= SHAKE_REVERSALS) {
+            g_mouse_state.shake_armed = true;
+            debug("%s: window %d armed by shake\n", __FUNCTION__, g_mouse_state.window->id);
+        }
+    }
+}
+
+static inline bool mouse_window_was_moved(void)
+{
+    return g_mouse_state.window->frame.origin.x != g_mouse_state.window_frame.origin.x ||
+           g_mouse_state.window->frame.origin.y != g_mouse_state.window_frame.origin.y;
+}
+
+//
+// NOTE: a floating window is "armed" for dropping when dragged with the mouse modifier, or
+// when it has been shaken during a title-bar drag.
+//
+static bool mouse_floating_window_is_armed(void)
+{
+    if (!mouse_window_can_tile_from_float(g_mouse_state.window)) return false;
+    if (g_mouse_state.current_action == MOUSE_MODE_MOVE)          return true;
+    return g_mouse_state.current_action == MOUSE_MODE_NONE && g_mouse_state.shake_armed && mouse_window_was_moved();
+}
+
+static inline bool view_is_empty_bsp(struct view *view)
+{
+    return view && view->layout == VIEW_BSP && view->root && !view->root->left && !view->root->right && view->root->window_count == 0;
+}
+
+//
 // NOTE: dragging a floating window (with the mouse modifier) over tiled windows shows the
 // usual drop zones, and dropping tiles it there. Plain title-bar drags still move it freely.
 //
@@ -1197,7 +1271,18 @@ static void mouse_floating_drop(CGPoint point)
     struct view *dst_view;
     struct window_node *b_node;
     struct window *window = mouse_floating_drop_target(point, &dst_view, &b_node);
-    if (!window) return;
+
+    if (!window) {
+        //
+        // NOTE: an empty bsp space is one big drop zone.
+        //
+        if (view_is_empty_bsp(dst_view)) {
+            window_clear_flag(g_mouse_state.window, WINDOW_FLOAT);
+            struct view *view = space_manager_tile_window_on_space(&g_space_manager, g_mouse_state.window, dst_view->sid);
+            window_manager_add_managed_window(&g_window_manager, g_mouse_state.window, view);
+        }
+        return;
+    }
 
     enum mouse_drop_action drop_action = mouse_determine_drop_action(&g_mouse_state, NULL, window, point);
     mouse_drop_floating_window(&g_window_manager, dst_view, b_node, g_mouse_state.window, window, drop_action);
@@ -1218,6 +1303,7 @@ static EVENT_HANDLER(MOUSE_DOWN)
     g_mouse_state.window_frame = g_mouse_state.window->frame;
     g_mouse_state.down_location = point;
     g_mouse_state.direction = 0;
+    mouse_shake_reset(point.x);
 
     int64_t button = CGEventGetIntegerValueField(context, kCGMouseEventButtonNumber);
     uint8_t mod = (uint8_t) param1;
@@ -1260,7 +1346,7 @@ static EVENT_HANDLER(MOUSE_UP)
 
     struct view *src_view = window_manager_find_managed_window(&g_window_manager, g_mouse_state.window);
     if (!src_view) {
-        if (g_mouse_state.current_action == MOUSE_MODE_MOVE && mouse_window_can_tile_from_float(g_mouse_state.window)) {
+        if (mouse_floating_window_is_armed()) {
             mouse_floating_drop(point);
         }
         goto err;
@@ -1323,8 +1409,13 @@ static EVENT_HANDLER(MOUSE_UP)
             // NOTE: with mouse_drop_float on, a tiled window dropped outside every drop zone on its
             // own space (or on the center of its own stack) becomes floating where it was dropped.
             //
+            // A window that is the only tile on its space owns the whole space as its drop
+            // zone, so it snaps back rather than floating.
+            //
+            bool is_lone_tile = a_node == src_view->root && a_node->window_count == 1;
             bool should_float = g_mouse_state.drop_float &&
                                 src_view->sid == dst_view->sid &&
+                                !is_lone_tile &&
                                 (!b_node || (same_stack && drop_action == MOUSE_DROP_ACTION_NONE));
 
             if (should_float) {
@@ -1390,7 +1481,11 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
 
     struct view *src_view = window_manager_find_managed_window(&g_window_manager, g_mouse_state.window);
     if (!src_view) {
-        if (g_mouse_state.current_action == MOUSE_MODE_MOVE && mouse_window_can_tile_from_float(g_mouse_state.window)) {
+        if (g_mouse_state.current_action == MOUSE_MODE_NONE && window_check_flag(g_mouse_state.window, WINDOW_FLOAT)) {
+            mouse_shake_update(point.x);
+        }
+
+        if (mouse_floating_window_is_armed()) {
             mouse_floating_drag_feedback(point);
         }
         goto out;
