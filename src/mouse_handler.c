@@ -214,7 +214,12 @@ void mouse_drop_action_warp(struct window_manager *wm, struct view *src_view, st
         window_node_capture_windows(src_node_rm, &window_list);
     }
 
-    if (src_node_rm != src_node_add && src_node_rm != src_node_add->parent) {
+    //
+    // NOTE: src_node_rm is NULL when the window came out of a stack (no node was removed).
+    // If the stack was the root, src_node_add->parent is also NULL; don't let NULL == NULL
+    // skip the re-layout of the newly split node.
+    //
+    if (!src_node_rm || (src_node_rm != src_node_add && src_node_rm != src_node_add->parent)) {
         window_node_capture_windows(src_node_add, &window_list);
     }
 
