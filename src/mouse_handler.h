@@ -20,6 +20,14 @@
 
 #define MOUSE_HANDLER(name) CGEventRef name(CGEventTapProxy proxy, CGEventType type, CGEventRef event, void *context)
 
+enum mouse_snap_zone
+{
+    MOUSE_SNAP_NONE,
+    MOUSE_SNAP_LEFT,
+    MOUSE_SNAP_RIGHT,
+    MOUSE_SNAP_TOP
+};
+
 enum mouse_drop_action
 {
     MOUSE_DROP_ACTION_NONE,
@@ -76,6 +84,7 @@ struct mouse_state
     int shake_reversals;
     float shake_extreme_x;
     uint64_t shake_start_time;
+    int snap_zone;
     enum mouse_mode current_action;
     CGPoint down_location;
     uint64_t last_moved_time;
@@ -111,6 +120,8 @@ void mouse_drop_action_stack(struct window_manager *wm, struct view *src_view, s
 void mouse_drop_action_swap(struct window_manager *wm, struct view *src_view, struct window_node *src_node, struct window *src_window, struct view *dst_view, struct window_node *dst_node, struct window *dst_window);
 void mouse_drop_action_warp(struct window_manager *wm, struct view *src_view, struct window_node *src_node, struct window *src_window, struct view *dst_view, struct window_node *dst_node, struct window *dst_window, enum window_node_split split, enum window_node_child child);
 bool mouse_window_can_tile_from_float(struct window *window);
+enum mouse_snap_zone mouse_determine_snap_zone(CGPoint point, struct view **dst_view, uint32_t *did);
+void mouse_drop_snap(struct space_manager *sm, struct window_manager *wm, struct view *src_view, struct window *window, struct view *dst_view, uint32_t did, enum mouse_snap_zone zone);
 void mouse_drop_floating_window(struct window_manager *wm, struct view *dst_view, struct window_node *dst_node, struct window *src_window, struct window *dst_window, enum mouse_drop_action action);
 void mouse_drop_no_target(struct space_manager *sm, struct window_manager *wm, struct view *src_view, struct view *dst_view, struct window *window, struct window_node *node);
 void mouse_drop_try_adjust_bsp_grid(struct window_manager *wm, struct view *view, struct window *window, struct mouse_window_info *info);

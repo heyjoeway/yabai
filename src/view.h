@@ -239,6 +239,7 @@ void view_stack_window_node(struct window_node *node, struct window *window);
 struct window_node *view_add_window_node_with_insertion_point(struct view *view, struct window *window, uint32_t insertion_point);
 struct window_node *view_add_window_node(struct view *view, struct window *window);
 struct window_node *view_remove_window_node(struct view *view, struct window *window);
+struct window_node *view_add_window_node_at_root_side(struct view *view, struct window *window, enum window_node_child child);
 uint32_t *view_find_window_list(struct view *view, int *window_count);
 
 void view_serialize(FILE *rsp, struct view *view, uint64_t flags);

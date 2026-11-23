@@ -1196,6 +1196,43 @@ static bool mouse_floating_window_is_armed(void)
     return g_mouse_state.current_action == MOUSE_MODE_NONE && g_mouse_state.shake_armed && mouse_window_was_moved();
 }
 
+static bool mouse_snap_candidate(struct view *src_view)
+{
+    if (!src_view && !mouse_window_can_tile_from_float(g_mouse_state.window)) return false;
+    if (g_mouse_state.current_action == MOUSE_MODE_RESIZE)                    return false;
+
+    struct mouse_window_info info;
+    mouse_window_info_populate(&g_mouse_state, &info);
+    return info.changed_position && !info.changed_size;
+}
+
+static void mouse_snap_feedback(struct view *view, enum mouse_snap_zone zone)
+{
+    struct window_node *root = view->root;
+
+    //
+    // NOTE: the feedback overlay is anchored to a window, so an empty space shows no preview.
+    //
+    bool can_show = root->window_count > 0 || root->left || root->right;
+    int insert_dir = zone == MOUSE_SNAP_LEFT  ? DIR_WEST
+                   : zone == MOUSE_SNAP_RIGHT ? DIR_EAST
+                   : STACK;
+
+    if (g_mouse_state.feedback_node && g_mouse_state.feedback_node != root) {
+        g_mouse_state.feedback_node->insert_dir = 0;
+        insert_feedback_destroy(g_mouse_state.feedback_node);
+        g_mouse_state.feedback_node = NULL;
+    }
+
+    if (!can_show) return;
+
+    if (root->insert_dir != insert_dir) {
+        root->insert_dir = insert_dir;
+        insert_feedback_show(root);
+        g_mouse_state.feedback_node = root;
+    }
+}
+
 static inline bool view_is_empty_bsp(struct view *view)
 {
     return view && view->layout == VIEW_BSP && view->root && !view->root->left && !view->root->right && view->root->window_count == 0;
@@ -1304,6 +1341,7 @@ static EVENT_HANDLER(MOUSE_DOWN)
     g_mouse_state.down_location = point;
     g_mouse_state.direction = 0;
     mouse_shake_reset(point.x);
+    g_mouse_state.snap_zone = MOUSE_SNAP_NONE;
 
     int64_t button = CGEventGetIntegerValueField(context, kCGMouseEventButtonNumber);
     uint8_t mod = (uint8_t) param1;
@@ -1345,6 +1383,18 @@ static EVENT_HANDLER(MOUSE_UP)
     debug("%s: %.2f, %.2f\n", __FUNCTION__, point.x, point.y);
 
     struct view *src_view = window_manager_find_managed_window(&g_window_manager, g_mouse_state.window);
+
+    if (mouse_snap_candidate(src_view)) {
+        struct view *snap_view = NULL;
+        uint32_t snap_did = 0;
+        enum mouse_snap_zone zone = mouse_determine_snap_zone(point, &snap_view, &snap_did);
+        if (zone != MOUSE_SNAP_NONE) {
+            mouse_clear_feedback();
+            mouse_drop_snap(&g_space_manager, &g_window_manager, src_view, g_mouse_state.window, snap_view, snap_did, zone);
+            goto err;
+        }
+    }
+
     if (!src_view) {
         if (mouse_floating_window_is_armed()) {
             mouse_floating_drop(point);
@@ -1409,13 +1459,8 @@ static EVENT_HANDLER(MOUSE_UP)
             // NOTE: with mouse_drop_float on, a tiled window dropped outside every drop zone on its
             // own space (or on the center of its own stack) becomes floating where it was dropped.
             //
-            // A window that is the only tile on its space owns the whole space as its drop
-            // zone, so it snaps back rather than floating.
-            //
-            bool is_lone_tile = a_node == src_view->root && a_node->window_count == 1;
             bool should_float = g_mouse_state.drop_float &&
                                 src_view->sid == dst_view->sid &&
-                                !is_lone_tile &&
                                 (!b_node || (same_stack && drop_action == MOUSE_DROP_ACTION_NONE));
 
             if (should_float) {
@@ -1425,7 +1470,16 @@ static EVENT_HANDLER(MOUSE_UP)
             }
         }
     } else if (info.changed_position || info.changed_size) {
-        mouse_drop_try_adjust_bsp_grid(&g_window_manager, src_view, g_mouse_state.window, &info);
+        //
+        // NOTE: with mouse_drop_float on, resizing a window that fills the whole space (a lone
+        // tile or a full-screen stack) floats it at its new size.
+        //
+        struct window_node *node = view_find_window_node(src_view, g_mouse_state.window->id);
+        if (g_mouse_state.drop_float && info.changed_size && node && node == src_view->root) {
+            window_manager_make_window_floating(&g_space_manager, &g_window_manager, g_mouse_state.window, true, false);
+        } else {
+            mouse_drop_try_adjust_bsp_grid(&g_window_manager, src_view, g_mouse_state.window, &info);
+        }
     }
 
 err:
@@ -1480,10 +1534,26 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
     }
 
     struct view *src_view = window_manager_find_managed_window(&g_window_manager, g_mouse_state.window);
-    if (!src_view) {
-        if (g_mouse_state.current_action == MOUSE_MODE_NONE && window_check_flag(g_mouse_state.window, WINDOW_FLOAT)) {
-            mouse_shake_update(point.x);
+
+    if (!src_view && g_mouse_state.current_action == MOUSE_MODE_NONE && window_check_flag(g_mouse_state.window, WINDOW_FLOAT)) {
+        mouse_shake_update(point.x);
+    }
+
+    if (mouse_snap_candidate(src_view)) {
+        struct view *snap_view = NULL;
+        uint32_t snap_did = 0;
+        enum mouse_snap_zone zone = mouse_determine_snap_zone(point, &snap_view, &snap_did);
+        if (zone != MOUSE_SNAP_NONE) {
+            mouse_snap_feedback(snap_view, zone);
+            g_mouse_state.snap_zone = zone;
+            goto out;
+        } else if (g_mouse_state.snap_zone != MOUSE_SNAP_NONE) {
+            mouse_clear_feedback();
+            g_mouse_state.snap_zone = MOUSE_SNAP_NONE;
         }
+    }
+
+    if (!src_view) {
 
         if (mouse_floating_window_is_armed()) {
             mouse_floating_drag_feedback(point);

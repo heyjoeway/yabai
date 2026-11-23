@@ -283,6 +283,71 @@ void mouse_drop_floating_window(struct window_manager *wm, struct view *dst_view
     }
 }
 
+//
+// NOTE: "aero snap": the cursor touching the left/right/top edge of a display (with no other
+// display beyond that edge) snaps the window there when dropped.
+//
+#define SNAP_EDGE_THRESHOLD 3.0f
+
+enum mouse_snap_zone mouse_determine_snap_zone(CGPoint point, struct view **dst_view, uint32_t *did)
+{
+    *did = display_manager_point_display_id(point);
+    if (!*did) return MOUSE_SNAP_NONE;
+
+    *dst_view = space_manager_find_view(&g_space_manager, display_space_id(*did));
+    if (!*dst_view) return MOUSE_SNAP_NONE;
+
+    CGRect b = CGDisplayBounds(*did);
+    float left   = b.origin.x;
+    float right  = b.origin.x + b.size.width - 1.0f;
+    float top    = b.origin.y;
+
+    enum mouse_snap_zone zone = MOUSE_SNAP_NONE;
+
+    if (point.x <= left + SNAP_EDGE_THRESHOLD && !display_manager_point_display_id((CGPoint) { left - 2.0f, point.y })) {
+        zone = MOUSE_SNAP_LEFT;
+    } else if (point.x >= right - SNAP_EDGE_THRESHOLD && !display_manager_point_display_id((CGPoint) { right + 2.0f, point.y })) {
+        zone = MOUSE_SNAP_RIGHT;
+    } else if (point.y <= top + SNAP_EDGE_THRESHOLD && !display_manager_point_display_id((CGPoint) { point.x, top - 2.0f })) {
+        zone = MOUSE_SNAP_TOP;
+    }
+
+    if ((zone == MOUSE_SNAP_LEFT || zone == MOUSE_SNAP_RIGHT) && (*dst_view)->layout != VIEW_BSP) {
+        zone = MOUSE_SNAP_NONE;
+    }
+
+    return zone;
+}
+
+void mouse_drop_snap(struct space_manager *sm, struct window_manager *wm, struct view *src_view, struct window *window, struct view *dst_view, uint32_t did, enum mouse_snap_zone zone)
+{
+    if (zone == MOUSE_SNAP_TOP) {
+        //
+        // NOTE: maximize to the usable display area (minus menu bar / dock) and float.
+        //
+        if (src_view) window_manager_make_window_floating(sm, wm, window, true, false);
+        if (!window_check_flag(window, WINDOW_FLOAT)) return;
+
+        CGRect f = display_bounds_constrained(did, false);
+        window_manager_animate_window((struct window_capture) { window, f.origin.x, f.origin.y, f.size.width, f.size.height });
+        return;
+    }
+
+    if (zone != MOUSE_SNAP_LEFT && zone != MOUSE_SNAP_RIGHT) return;
+
+    if (src_view) {
+        space_manager_untile_window(src_view, window);
+        window_manager_remove_managed_window(wm, window->id);
+        window_manager_purify_window(wm, window);
+    } else {
+        window_clear_flag(window, WINDOW_FLOAT);
+    }
+
+    view_add_window_node_at_root_side(dst_view, window, zone == MOUSE_SNAP_LEFT ? CHILD_FIRST : CHILD_SECOND);
+    window_manager_add_managed_window(wm, window, dst_view);
+    view_flush(dst_view);
+}
+
 void mouse_drop_no_target(struct space_manager *sm, struct window_manager *wm, struct view *src_view, struct view *dst_view, struct window *window, struct window_node *node)
 {
     if (src_view->sid == dst_view->sid) {

@@ -748,6 +748,54 @@ void view_stack_window_node(struct window_node *node, struct window *window)
     ++node->window_count;
 }
 
+//
+// NOTE: "aero snap" left/right: split the whole layout in half. The existing tree moves to one
+// side and the window takes the other. An empty space just gets the window as its root.
+//
+struct window_node *view_add_window_node_at_root_side(struct view *view, struct window *window, enum window_node_child child)
+{
+    struct window_node *root = view->root;
+
+    insert_feedback_destroy(root);
+    root->insert_dir = 0;
+
+    if (!window_node_is_occupied(root) && window_node_is_leaf(root)) {
+        root->window_list[0] = window->id;
+        root->window_order[0] = window->id;
+        root->window_count = 1;
+        window_node_update(view, root);
+        return root;
+    }
+
+    struct window_node *old = malloc(sizeof(struct window_node));
+    memcpy(old, root, sizeof(struct window_node));
+    memset(&old->feedback_window, 0, sizeof(old->feedback_window));
+    old->parent = root;
+    if (old->left)  old->left->parent  = old;
+    if (old->right) old->right->parent = old;
+    window_node_clear_zoom(old);
+
+    struct window_node *leaf = malloc(sizeof(struct window_node));
+    memset(leaf, 0, sizeof(struct window_node));
+    leaf->window_list[0] = window->id;
+    leaf->window_order[0] = window->id;
+    leaf->window_count = 1;
+    leaf->parent = root;
+
+    memset(root->window_list, 0, sizeof(root->window_list));
+    memset(root->window_order, 0, sizeof(root->window_order));
+    root->window_count = 0;
+    root->zoom   = NULL;
+    root->split  = SPLIT_Y;
+    root->ratio  = 0.5f;
+    root->child  = child;
+    root->left   = child == CHILD_FIRST ? leaf : old;
+    root->right  = child == CHILD_FIRST ? old  : leaf;
+
+    window_node_update(view, root);
+    return leaf;
+}
+
 struct window_node *view_add_window_node_with_insertion_point(struct view *view, struct window *window, uint32_t insertion_point)
 {
     if (!window_node_is_occupied(view->root) &&
