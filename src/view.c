@@ -481,8 +481,16 @@ struct area window_node_window_area(struct window_node *node, uint32_t wid)
 void window_node_capture_windows(struct window_node *node, struct window_capture **window_list)
 {
     if (window_node_is_leaf(node)) {
+        bool tabbed = g_space_manager.stack_tab_height > 0 && node->window_count > 1;
         for (int i = 0; i < node->window_count; ++i) {
             struct window *window = window_manager_find_window(&g_window_manager, node->window_list[i]);
+
+            //
+            // NOTE: a window its app has hidden (ordered out) stays in the stack but must not be
+            // moved or animated: an animation would snapshot it and put it on screen briefly.
+            //
+            if (window && tabbed && !window_id_is_ordered_in(window->id)) continue;
+
             if (window) {
                 struct area area = window_node_window_area(node, window->id);
                 ts_buf_push(*window_list, ((struct window_capture) { .window = window, .x = area.x, .y = area.y, .w = area.w, .h = area.h }));

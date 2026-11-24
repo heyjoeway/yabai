@@ -426,6 +426,70 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
 }
 #pragma clang diagnostic pop
 
+//
+// NOTE: "return to your stack". When a stacked window leaves the layout because its app was
+// hidden or it was minimized, remember its stack-mates. When it comes back, put it back into
+// that stack (as the front tab) if one of them is still tiled, instead of splitting a new tile.
+//
+#define STACK_MEMORY_SIZE    64
+#define STACK_MEMORY_ANCHORS 8
+
+static struct {
+    uint32_t wid;
+    uint32_t anchors[STACK_MEMORY_ANCHORS];
+} g_stack_memory[STACK_MEMORY_SIZE];
+static int g_stack_memory_next;
+
+static void stack_memory_remember(struct view *view, struct window *window)
+{
+    struct window_node *node = view_find_window_node(view, window->id);
+    if (!node || node->window_count < 2) return;
+
+    int slot = -1;
+    for (int i = 0; i < STACK_MEMORY_SIZE; ++i) {
+        if (g_stack_memory[i].wid == window->id) { slot = i; break; }
+    }
+    if (slot < 0) {
+        slot = g_stack_memory_next;
+        g_stack_memory_next = (g_stack_memory_next + 1) % STACK_MEMORY_SIZE;
+    }
+
+    memset(&g_stack_memory[slot], 0, sizeof(g_stack_memory[slot]));
+    g_stack_memory[slot].wid = window->id;
+
+    int n = 0;
+    for (int i = 0; i < node->window_count && n < STACK_MEMORY_ANCHORS; ++i) {
+        if (node->window_order[i] != window->id) g_stack_memory[slot].anchors[n++] = node->window_order[i];
+    }
+}
+
+//
+// Returns the stack node the window should return to (and forgets the entry), or NULL.
+//
+static struct window_node *stack_memory_recall(struct view *view, struct window *window)
+{
+    for (int i = 0; i < STACK_MEMORY_SIZE; ++i) {
+        if (g_stack_memory[i].wid != window->id) continue;
+
+        struct window_node *result = NULL;
+        for (int j = 0; j < STACK_MEMORY_ANCHORS && !result; ++j) {
+            uint32_t anchor_id = g_stack_memory[i].anchors[j];
+            if (!anchor_id) break;
+
+            struct window *anchor = window_manager_find_window(&g_window_manager, anchor_id);
+            if (!anchor || window_manager_find_managed_window(&g_window_manager, anchor) != view) continue;
+
+            struct window_node *node = view_find_window_node(view, anchor_id);
+            if (node && node->window_count + 1 < NODE_MAX_WINDOW_COUNT) result = node;
+        }
+
+        memset(&g_stack_memory[i], 0, sizeof(g_stack_memory[i]));
+        return result;
+    }
+
+    return NULL;
+}
+
 static EVENT_HANDLER(APPLICATION_VISIBLE)
 {
     struct application *application = window_manager_find_application(&g_window_manager, (pid_t)(intptr_t) context);
@@ -459,7 +523,12 @@ static EVENT_HANDLER(APPLICATION_VISIBLE)
             //
 
             window_manager_adjust_layer(window, LAYER_BELOW);
-            view_add_window_node_with_insertion_point(view, window, prev_window_id);
+            struct window_node *stack = stack_memory_recall(view, window);
+            if (stack) {
+                view_stack_window_node(stack, window);
+            } else {
+                view_add_window_node_with_insertion_point(view, window, prev_window_id);
+            }
             window_manager_add_managed_window(&g_window_manager, window, view);
 
             view_set_flag(view, VIEW_IS_DIRTY);
@@ -520,6 +589,7 @@ static EVENT_HANDLER(APPLICATION_HIDDEN)
             // This is necessary to make sure that we do not call the AX API for each modification to the tree.
             //
 
+            stack_memory_remember(view, window);
             window_manager_adjust_layer(window, LAYER_NORMAL);
             view_remove_window_node(view, window);
             window_manager_remove_managed_window(&g_window_manager, window->id);
@@ -868,6 +938,7 @@ static EVENT_HANDLER(WINDOW_MINIMIZED)
 
     struct view *view = window_manager_find_managed_window(&g_window_manager, window);
     if (view) {
+        stack_memory_remember(view, window);
         space_manager_untile_window(view, window);
         window_manager_remove_managed_window(&g_window_manager, window->id);
         window_manager_purify_window(&g_window_manager, window);
@@ -910,10 +981,19 @@ static EVENT_HANDLER(WINDOW_DEMINIMIZED)
     if (space_manager_is_window_on_space(sid, window)) {
         debug("%s: window %s %d is deminimized on active space\n", __FUNCTION__, window->application->name, window->id);
         if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
-            struct window *last_window = window_manager_find_window(&g_window_manager, g_window_manager.last_window_id);
-            uint32_t insertion_point = last_window && last_window->application->pid != window->application->pid ? last_window->id : 0;
-            struct view *view = space_manager_tile_window_on_space_with_insertion_point(&g_space_manager, window, sid, insertion_point);
-            window_manager_add_managed_window(&g_window_manager, window, view);
+            struct view *sview = space_manager_find_view(&g_space_manager, sid);
+            struct window_node *stack = sview && sview->layout == VIEW_BSP ? stack_memory_recall(sview, window) : NULL;
+            if (stack) {
+                window_manager_adjust_layer(window, LAYER_BELOW);
+                view_stack_window_node(stack, window);
+                window_manager_add_managed_window(&g_window_manager, window, sview);
+                window_node_restack(sview, stack);
+            } else {
+                struct window *last_window = window_manager_find_window(&g_window_manager, g_window_manager.last_window_id);
+                uint32_t insertion_point = last_window && last_window->application->pid != window->application->pid ? last_window->id : 0;
+                struct view *view = space_manager_tile_window_on_space_with_insertion_point(&g_space_manager, window, sid, insertion_point);
+                window_manager_add_managed_window(&g_window_manager, window, view);
+            }
         }
     } else {
         debug("%s: window %s %d is deminimized on inactive space\n", __FUNCTION__, window->application->name, window->id);
