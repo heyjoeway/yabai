@@ -52,6 +52,7 @@ extern bool g_verbose;
 #define COMMAND_CONFIG_MOUSE_DROP_ACTION     "mouse_drop_action"
 #define COMMAND_CONFIG_MOUSE_DROP_FLOAT      "mouse_drop_float"
 #define COMMAND_CONFIG_STACK_TAB_HEIGHT      "stack_tab_height"
+#define COMMAND_CONFIG_STACK_POP_GRID        "stack_pop_grid"
 #define COMMAND_CONFIG_EXTERNAL_BAR          "external_bar"
 #define COMMAND_CONFIG_SKIP_SPACE_ANIMATION  "skip_window_focus_animation"
 
@@ -1653,6 +1654,20 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 g_mouse_state.action2 = MOUSE_MODE_MOVE;
             } else if (token_equals(value, ARGUMENT_CONFIG_MOUSE_ACTION_RESIZE)) {
                 g_mouse_state.action2 = MOUSE_MODE_RESIZE;
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_STACK_POP_GRID)) {
+            struct token value = get_token(&message);
+            unsigned *g = g_space_manager.stack_pop_grid;
+            unsigned r, c, x, y, w, h;
+            if (!token_is_valid(value)) {
+                if (g[0] && g[1]) fprintf(rsp, "%u:%u:%u:%u:%u:%u\n", g[0], g[1], g[2], g[3], g[4], g[5]);
+                else              fprintf(rsp, "off\n");
+            } else if (token_equals(value, ARGUMENT_COMMON_VAL_OFF)) {
+                memset(g, 0, sizeof(g_space_manager.stack_pop_grid));
+            } else if (sscanf(value.text, "%u:%u:%u:%u:%u:%u", &r, &c, &x, &y, &w, &h) == 6 && r && c) {
+                g[0] = r; g[1] = c; g[2] = x; g[3] = y; g[4] = w; g[5] = h;
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }

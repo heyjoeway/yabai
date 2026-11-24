@@ -1277,6 +1277,47 @@ static void mouse_focus_stacked_window(struct view *view, struct window *window)
     }
 }
 
+//
+// NOTE: stack_pop_grid: a window that leaves a multi-window stack by floating (shaken out, or
+// dropped outside the drop zones) takes the size of that grid cell span, positioned under the
+// cursor: centred horizontally on it, with its top edge (title bar) kept where it is.
+//
+static void mouse_pop_to_stack_pop_size(struct window *window, CGPoint point)
+{
+    unsigned *g = g_space_manager.stack_pop_grid;
+    if (!g[0] || !g[1] || !window_check_flag(window, WINDOW_FLOAT)) return;
+
+    uint32_t did = display_manager_point_display_id(point);
+    if (!did) return;
+
+    CGRect bounds = display_bounds_constrained(did, false);
+    struct view *dview = space_manager_find_view(&g_space_manager, display_space_id(did));
+    if (dview && view_check_flag(dview, VIEW_ENABLE_PADDING)) {
+        bounds.origin.x    += dview->left_padding;
+        bounds.size.width  -= (dview->left_padding + dview->right_padding);
+        bounds.origin.y    += dview->top_padding;
+        bounds.size.height -= (dview->top_padding + dview->bottom_padding);
+    }
+
+    unsigned w_cells = g[4] ? g[4] : 1, h_cells = g[5] ? g[5] : 1;
+    float w = bounds.size.width  / g[1] * (w_cells > g[1] ? g[1] : w_cells);
+    float h = bounds.size.height / g[0] * (h_cells > g[0] ? g[0] : h_cells);
+
+    float x = point.x - w / 2.0f;
+    float y = window->frame.origin.y;
+    if (x < bounds.origin.x) x = bounds.origin.x;
+    if (x + w > CGRectGetMaxX(bounds)) x = CGRectGetMaxX(bounds) - w;
+    if (y + h > CGRectGetMaxY(bounds)) y = fmaxf((float) bounds.origin.y, (float) (CGRectGetMaxY(bounds) - h));
+
+    window_manager_set_window_frame(window, x, y, w, h);
+
+    // keep a modifier-move (which positions the window from its start frame) consistent
+    if (g_mouse_state.window == window) {
+        g_mouse_state.window_frame = CGRectMake(x, y, w, h);
+        g_mouse_state.down_location = point;
+    }
+}
+
 static inline bool view_is_empty_bsp(struct view *view)
 {
     return view && view->layout == VIEW_BSP && view->root && !view->root->left && !view->root->right && view->root->window_count == 0;
@@ -1590,7 +1631,9 @@ static EVENT_HANDLER(MOUSE_UP)
                                 (!b_node || (same_stack && drop_action == MOUSE_DROP_ACTION_NONE));
 
             if (should_float) {
+                bool was_stacked = a_node->window_count > 1;
                 window_manager_make_window_floating(&g_space_manager, &g_window_manager, g_mouse_state.window, true, false);
+                if (was_stacked) mouse_pop_to_stack_pop_size(g_mouse_state.window, point);
             } else {
                 mouse_drop_no_target(&g_space_manager, &g_window_manager, src_view, dst_view, g_mouse_state.window, a_node);
             }
@@ -1739,7 +1782,10 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
             if (g_mouse_state.shake_armed) {
                 mouse_clear_feedback();
                 g_mouse_state.snap_zone = MOUSE_SNAP_NONE;
+                struct window_node *shake_node = view_find_window_node(src_view, g_mouse_state.window->id);
+                bool was_stacked = shake_node && shake_node->window_count > 1;
                 window_manager_make_window_floating(&g_space_manager, &g_window_manager, g_mouse_state.window, true, false);
+                if (was_stacked) mouse_pop_to_stack_pop_size(g_mouse_state.window, point);
                 g_mouse_state.shake_floated = window_check_flag(g_mouse_state.window, WINDOW_FLOAT);
                 if (g_mouse_state.shake_floated) goto out;
             }

@@ -28,6 +28,7 @@ struct space_manager
     struct space_label *labels;
     bool skip_window_focus_animation;
     int stack_tab_height;
+    unsigned stack_pop_grid[6];
 };
 
 enum space_op_error
