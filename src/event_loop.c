@@ -2383,6 +2383,21 @@ static EVENT_HANDLER(DOCK_DID_CHANGE_PREF)
     event_signal_push(SIGNAL_DOCK_DID_CHANGE_PREF, NULL);
 }
 
+//
+// NOTE: re-flow the stack that window `context` is in (scheduled shortly after a window returns to
+// a stack, once it is actually on screen).
+//
+static EVENT_HANDLER(STACK_REFLOW)
+{
+    uint32_t wid = (uint32_t)(intptr_t) context;
+    struct window *window = window_manager_find_window(&g_window_manager, wid);
+    if (!window) return;
+
+    struct view *view = window_manager_find_managed_window(&g_window_manager, window);
+    struct window_node *node = view ? view_find_window_node(view, wid) : NULL;
+    if (node && node->window_count > 1) window_node_restack(view, node);
+}
+
 static EVENT_HANDLER(SYSTEM_WOKE)
 {
     debug("%s:\n", __FUNCTION__);

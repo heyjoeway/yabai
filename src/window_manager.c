@@ -2330,6 +2330,20 @@ int window_manager_stack_large_floating_windows(struct space_manager *sm, struct
     int count = 0;
 
     //
+    // NOTE: window layers live in the window server and survive a yabai restart, so a window that
+    // was tiled (layer below) before the restart is still below now that it starts floating.
+    // Put every floating window back on the normal layer, and every tiled one below.
+    //
+    table_for (struct window *window, wm->window, {
+        if (!window->is_root) continue;
+        if (window_check_flag(window, WINDOW_FLOAT)) {
+            window_manager_adjust_layer(window, LAYER_NORMAL);
+        } else if (window_manager_find_managed_window(wm, window)) {
+            window_manager_adjust_layer(window, LAYER_BELOW);
+        }
+    })
+
+    //
     // NOTE: collect the spaces that have large floating windows.
     //
     uint64_t sids[64];

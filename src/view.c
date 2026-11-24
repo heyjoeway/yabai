@@ -3,6 +3,7 @@ extern struct display_manager g_display_manager;
 extern struct space_manager g_space_manager;
 extern struct window_manager g_window_manager;
 extern struct mouse_state g_mouse_state;
+extern struct event_loop g_event_loop;
 
 #define INSERT_FEEDBACK_WIDTH 2
 #define INSERT_FEEDBACK_RADIUS 9
@@ -1040,6 +1041,22 @@ struct window_node *stack_memory_recall(struct view *view, struct window *window
         }
 
         memset(&g_stack_memory[i], 0, sizeof(g_stack_memory[i]));
+
+        //
+        // NOTE: the window usually isn't on screen yet when it is put back into its stack, so the
+        // stack can't lay it out right away (hidden windows are skipped). Re-flow it again once it
+        // has appeared.
+        //
+        if (result) {
+            uint32_t wid = window->id;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.15f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                event_loop_post(&g_event_loop, STACK_REFLOW, (void *)(intptr_t) wid, 0);
+            });
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.50f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                event_loop_post(&g_event_loop, STACK_REFLOW, (void *)(intptr_t) wid, 0);
+            });
+        }
+
         return result;
     }
 
