@@ -1435,6 +1435,13 @@ struct window **window_manager_find_application_windows(struct window_manager *w
     return window_list;
 }
 
+//
+// NOTE: windows that already exist when yabai starts are discovered before the config (and its
+// rules) has run. Start them all floating, where they are, instead of tiling them into a fresh
+// bsp layout; the config decides what to tile afterwards (see stack_large_floating).
+//
+static bool g_window_manager_starting;
+
 struct window *window_manager_create_and_add_window(struct space_manager *sm, struct window_manager *wm, struct application *application, AXUIElementRef window_ref, uint32_t window_id, bool one_shot_rules)
 {
     struct window *window = window_create(application, window_ref, window_id);
@@ -1473,6 +1480,10 @@ struct window *window_manager_create_and_add_window(struct space_manager *sm, st
     //
     // NOTE(asmvik): However, only **root windows** are eligible for management.
     //
+
+    if (window->is_root && g_window_manager_starting) {
+        window_set_flag(window, WINDOW_FLOAT);
+    }
 
     if (window->is_root) {
 
@@ -2799,6 +2810,7 @@ void window_manager_init(struct window_manager *wm)
 
 void window_manager_begin(struct space_manager *sm, struct window_manager *wm)
 {
+    g_window_manager_starting = true;
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
     table_for (struct process *process, g_process_manager.process, {
         if (workspace_application_is_observable(process)) {
@@ -2817,6 +2829,7 @@ void window_manager_begin(struct space_manager *sm, struct window_manager *wm)
         }
     })
     [pool drain];
+    g_window_manager_starting = false;
 
     struct window *window = window_manager_focused_window(wm);
     if (window) {
