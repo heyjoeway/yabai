@@ -1202,8 +1202,14 @@ static bool mouse_floating_window_is_armed(void)
 {
     if (g_mouse_state.shake_floated)                              return false;
     if (!mouse_window_can_tile_from_float(g_mouse_state.window)) return false;
-    if (g_mouse_state.current_action == MOUSE_MODE_MOVE)          return true;
-    return g_mouse_state.current_action == MOUSE_MODE_NONE && g_mouse_state.shake_armed && mouse_window_was_moved();
+    if (!g_mouse_state.shake_armed)                               return false;
+
+    //
+    // NOTE: modifier drags behave like title-bar drags: a floating window only shows drop zones
+    // after it has been shaken.
+    //
+    if (g_mouse_state.current_action == MOUSE_MODE_MOVE) return g_mouse_state.move_dragged;
+    return g_mouse_state.current_action == MOUSE_MODE_NONE && mouse_window_was_moved();
 }
 
 static bool mouse_snap_candidate(struct view *src_view)
@@ -1355,6 +1361,9 @@ static EVENT_HANDLER(MOUSE_DOWN)
     g_mouse_state.snap_zone = MOUSE_SNAP_NONE;
     g_mouse_state.shake_floated = false;
     g_mouse_state.resize_float = false;
+    g_mouse_state.move_dragged = false;
+    g_mouse_state.resize_center = false;
+    g_mouse_state.resize_origin = point;
 
     int64_t button = CGEventGetIntegerValueField(context, kCGMouseEventButtonNumber);
     uint8_t mod = (uint8_t) param1;
@@ -1393,6 +1402,17 @@ static EVENT_HANDLER(MOUSE_DOWN)
         if (point.y < frame_mid.y) g_mouse_state.direction |= HANDLE_TOP;
         if (point.x > frame_mid.x) g_mouse_state.direction |= HANDLE_RIGHT;
         if (point.y > frame_mid.y) g_mouse_state.direction |= HANDLE_BOTTOM;
+
+        //
+        // NOTE: grabbing the middle third of the window (both ways) resizes from the center:
+        // all four edges move together.
+        //
+        CGRect wf = g_mouse_state.window_frame;
+        if (fabsf((float) (point.x - frame_mid.x)) < wf.size.width / 6.0f &&
+            fabsf((float) (point.y - frame_mid.y)) < wf.size.height / 6.0f) {
+            g_mouse_state.direction = HANDLE_LEFT | HANDLE_RIGHT | HANDLE_TOP | HANDLE_BOTTOM;
+            g_mouse_state.resize_center = true;
+        }
 
         //
         // NOTE: the quadrant picks a corner (two edges). For a tiled window, drop any edge of that
@@ -1587,6 +1607,10 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
         if (!scripting_addition_move_window(g_mouse_state.window->id, new_point.x, new_point.y)) {
             window_manager_move_window(g_mouse_state.window, new_point.x, new_point.y);
         }
+
+        if (point.x != g_mouse_state.down_location.x || point.y != g_mouse_state.down_location.y) {
+            g_mouse_state.move_dragged = true;
+        }
     } else if (g_mouse_state.current_action == MOUSE_MODE_RESIZE) {
         uint64_t event_time = read_os_timer();
         float dt = ((float) event_time - g_mouse_state.last_moved_time) * (1000.0f / (float)read_os_freq());
@@ -1595,7 +1619,29 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
         int dx = point.x - g_mouse_state.down_location.x;
         int dy = point.y - g_mouse_state.down_location.y;
 
-        window_manager_resize_window_relative_internal(g_mouse_state.window, g_mouse_state.window->frame, g_mouse_state.direction, dx, dy, false);
+        if (g_mouse_state.resize_center) {
+            //
+            // NOTE: resize from the center: every grabbed edge moves together, by how much
+            // farther from (or closer to) the window's center the cursor is than at mouse-down.
+            //
+            CGRect s = g_mouse_state.window_frame;
+            float cx = CGRectGetMidX(s), cy = CGRectGetMidY(s);
+            float gx = fabsf((float) (point.x - cx)) - fabsf((float) (g_mouse_state.resize_origin.x - cx));
+            float gy = fabsf((float) (point.y - cy)) - fabsf((float) (g_mouse_state.resize_origin.y - cy));
+            gx = fmaxf(gx, (100.0f - (float) s.size.width)  / 2.0f);
+            gy = fmaxf(gy, (100.0f - (float) s.size.height) / 2.0f);
+
+            CGRect f = s;
+            uint8_t dir = g_mouse_state.direction;
+            if (dir & HANDLE_LEFT)   { f.origin.x -= gx; f.size.width  += gx; }
+            if (dir & HANDLE_RIGHT)  {                   f.size.width  += gx; }
+            if (dir & HANDLE_TOP)    { f.origin.y -= gy; f.size.height += gy; }
+            if (dir & HANDLE_BOTTOM) {                   f.size.height += gy; }
+
+            window_manager_set_window_frame(g_mouse_state.window, f.origin.x, f.origin.y, f.size.width, f.size.height);
+        } else {
+            window_manager_resize_window_relative_internal(g_mouse_state.window, g_mouse_state.window->frame, g_mouse_state.direction, dx, dy, false);
+        }
 
         g_mouse_state.last_moved_time = event_time;
         g_mouse_state.down_location = point;
@@ -1603,7 +1649,8 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
 
     struct view *src_view = window_manager_find_managed_window(&g_window_manager, g_mouse_state.window);
 
-    if (!src_view && g_mouse_state.current_action == MOUSE_MODE_NONE && window_check_flag(g_mouse_state.window, WINDOW_FLOAT)) {
+    if (!src_view && (g_mouse_state.current_action == MOUSE_MODE_NONE || g_mouse_state.current_action == MOUSE_MODE_MOVE) &&
+        window_check_flag(g_mouse_state.window, WINDOW_FLOAT)) {
         mouse_shake_update(point.x);
     }
 

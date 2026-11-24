@@ -87,6 +87,9 @@ struct mouse_state
     int snap_zone;
     bool shake_floated;
     bool resize_float;
+    bool move_dragged;
+    bool resize_center;
+    CGPoint resize_origin;
     uint32_t dblclick_wid;
     uint64_t dblclick_time;
     enum mouse_mode current_action;

@@ -103,6 +103,16 @@ void mouse_window_info_populate(struct mouse_state *ms, struct mouse_window_info
 
     info->changed_position = info->changed_x || info->changed_y;
     info->changed_size     = info->changed_w || info->changed_h;
+
+    //
+    // NOTE: a modifier move is driven by the cursor; with the scripting addition the window is
+    // moved in the window server and the app may not report the new position (or may report it
+    // late), so treat any cursor movement as a pure move.
+    //
+    if (ms->current_action == MOUSE_MODE_MOVE && ms->move_dragged) {
+        info->changed_position = true;
+        info->changed_size     = false;
+    }
 }
 
 enum mouse_drop_action mouse_determine_drop_action(struct mouse_state *ms, struct window_node *src_node, struct window *dst_window, CGPoint point)
