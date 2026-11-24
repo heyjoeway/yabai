@@ -426,70 +426,6 @@ static EVENT_HANDLER(APPLICATION_FRONT_SWITCHED)
 }
 #pragma clang diagnostic pop
 
-//
-// NOTE: "return to your stack". When a stacked window leaves the layout because its app was
-// hidden or it was minimized, remember its stack-mates. When it comes back, put it back into
-// that stack (as the front tab) if one of them is still tiled, instead of splitting a new tile.
-//
-#define STACK_MEMORY_SIZE    64
-#define STACK_MEMORY_ANCHORS 8
-
-static struct {
-    uint32_t wid;
-    uint32_t anchors[STACK_MEMORY_ANCHORS];
-} g_stack_memory[STACK_MEMORY_SIZE];
-static int g_stack_memory_next;
-
-static void stack_memory_remember(struct view *view, struct window *window)
-{
-    struct window_node *node = view_find_window_node(view, window->id);
-    if (!node || node->window_count < 2) return;
-
-    int slot = -1;
-    for (int i = 0; i < STACK_MEMORY_SIZE; ++i) {
-        if (g_stack_memory[i].wid == window->id) { slot = i; break; }
-    }
-    if (slot < 0) {
-        slot = g_stack_memory_next;
-        g_stack_memory_next = (g_stack_memory_next + 1) % STACK_MEMORY_SIZE;
-    }
-
-    memset(&g_stack_memory[slot], 0, sizeof(g_stack_memory[slot]));
-    g_stack_memory[slot].wid = window->id;
-
-    int n = 0;
-    for (int i = 0; i < node->window_count && n < STACK_MEMORY_ANCHORS; ++i) {
-        if (node->window_order[i] != window->id) g_stack_memory[slot].anchors[n++] = node->window_order[i];
-    }
-}
-
-//
-// Returns the stack node the window should return to (and forgets the entry), or NULL.
-//
-static struct window_node *stack_memory_recall(struct view *view, struct window *window)
-{
-    for (int i = 0; i < STACK_MEMORY_SIZE; ++i) {
-        if (g_stack_memory[i].wid != window->id) continue;
-
-        struct window_node *result = NULL;
-        for (int j = 0; j < STACK_MEMORY_ANCHORS && !result; ++j) {
-            uint32_t anchor_id = g_stack_memory[i].anchors[j];
-            if (!anchor_id) break;
-
-            struct window *anchor = window_manager_find_window(&g_window_manager, anchor_id);
-            if (!anchor || window_manager_find_managed_window(&g_window_manager, anchor) != view) continue;
-
-            struct window_node *node = view_find_window_node(view, anchor_id);
-            if (node && node->window_count + 1 < NODE_MAX_WINDOW_COUNT) result = node;
-        }
-
-        memset(&g_stack_memory[i], 0, sizeof(g_stack_memory[i]));
-        return result;
-    }
-
-    return NULL;
-}
-
 static EVENT_HANDLER(APPLICATION_VISIBLE)
 {
     struct application *application = window_manager_find_application(&g_window_manager, (pid_t)(intptr_t) context);
@@ -1365,6 +1301,31 @@ static bool mouse_is_stack_tab_edge_grab(struct window_node *node, CGPoint point
     return !(back_most && far);
 }
 
+//
+// NOTE: true if the click landed on (or right next to) the top edge of a window in this window's
+// stack, i.e. on the line between two tabs, where macOS grabs a window edge for resizing instead
+// of focusing anything. Elsewhere (title bars, close buttons, content) macOS handles the click.
+//
+static bool mouse_point_on_stack_tab_border(struct view *view, struct window *window, CGPoint point)
+{
+    if (g_space_manager.stack_tab_height <= 0 || !view) return false;
+
+    struct window_node *node = view_find_window_node(view, window->id);
+    if (!node || node->window_count < 2) return false;
+
+    for (int i = 0; i < node->window_count; ++i) {
+        struct window *w = window_manager_find_window(&g_window_manager, node->window_list[i]);
+        if (!w) continue;
+
+        CGRect f = w->frame;
+        if (point.x >= f.origin.x && point.x <= CGRectGetMaxX(f) && fabsf((float) (point.y - f.origin.y)) <= 6.0f) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 static void mouse_focus_stacked_window(struct view *view, struct window *window)
 {
     struct window_node *node = view ? view_find_window_node(view, window->id) : NULL;
@@ -1734,7 +1695,9 @@ static EVENT_HANDLER(MOUSE_UP)
     //
     if (!g_mouse_state.drag_far) {
         mouse_clear_feedback();
-        mouse_focus_stacked_window(src_view, g_mouse_state.window);
+        if (mouse_point_on_stack_tab_border(src_view, g_mouse_state.window, point)) {
+            mouse_focus_stacked_window(src_view, g_mouse_state.window);
+        }
         if (src_view && mouse_double_click_pending(&g_mouse_state, g_mouse_state.window->id)) {
             struct mouse_window_info click_info;
             mouse_window_info_populate(&g_mouse_state, &click_info);
@@ -1865,8 +1828,8 @@ static EVENT_HANDLER(MOUSE_UP)
         } else {
             mouse_drop_try_adjust_bsp_grid(&g_window_manager, src_view, g_mouse_state.window, &info);
         }
-    } else {
-        // a drag that left the window where it was: on a stacked window, act like a tab click
+    } else if (mouse_point_on_stack_tab_border(src_view, g_mouse_state.window, point)) {
+        // a drag on a tab border that left the window where it was: act like a tab click
         mouse_focus_stacked_window(src_view, g_mouse_state.window);
     }
 

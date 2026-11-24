@@ -244,6 +244,8 @@ struct window_node *window_node_fence(struct window_node *node, int dir);
 int window_node_stack_inset(struct window_node *node, uint32_t wid, int height);
 struct area window_node_window_area(struct window_node *node, uint32_t wid);
 void window_node_restack(struct view *view, struct window_node *node);
+void stack_memory_remember(struct view *view, struct window *window);
+struct window_node *stack_memory_recall(struct view *view, struct window *window);
 bool view_live_resize_node(struct view *view, struct window_node *node, uint32_t wid, CGRect start, CGRect now, uint8_t handles, bool apply);
 void view_flush_except(struct view *view, uint32_t wid);
 uint32_t *view_find_window_list(struct view *view, int *window_count);

@@ -982,6 +982,70 @@ struct window_node *view_add_window_node_at_root_side(struct view *view, struct 
     return leaf;
 }
 
+//
+// NOTE: "return to your stack". When a stacked window leaves the layout because its app was
+// hidden or it was minimized, remember its stack-mates. When it comes back, put it back into
+// that stack (as the front tab) if one of them is still tiled, instead of splitting a new tile.
+//
+#define STACK_MEMORY_SIZE    64
+#define STACK_MEMORY_ANCHORS 8
+
+static struct {
+    uint32_t wid;
+    uint32_t anchors[STACK_MEMORY_ANCHORS];
+} g_stack_memory[STACK_MEMORY_SIZE];
+static int g_stack_memory_next;
+
+void stack_memory_remember(struct view *view, struct window *window)
+{
+    struct window_node *node = view_find_window_node(view, window->id);
+    if (!node || node->window_count < 2) return;
+
+    int slot = -1;
+    for (int i = 0; i < STACK_MEMORY_SIZE; ++i) {
+        if (g_stack_memory[i].wid == window->id) { slot = i; break; }
+    }
+    if (slot < 0) {
+        slot = g_stack_memory_next;
+        g_stack_memory_next = (g_stack_memory_next + 1) % STACK_MEMORY_SIZE;
+    }
+
+    memset(&g_stack_memory[slot], 0, sizeof(g_stack_memory[slot]));
+    g_stack_memory[slot].wid = window->id;
+
+    int n = 0;
+    for (int i = 0; i < node->window_count && n < STACK_MEMORY_ANCHORS; ++i) {
+        if (node->window_order[i] != window->id) g_stack_memory[slot].anchors[n++] = node->window_order[i];
+    }
+}
+
+//
+// Returns the stack node the window should return to (and forgets the entry), or NULL.
+//
+struct window_node *stack_memory_recall(struct view *view, struct window *window)
+{
+    for (int i = 0; i < STACK_MEMORY_SIZE; ++i) {
+        if (g_stack_memory[i].wid != window->id) continue;
+
+        struct window_node *result = NULL;
+        for (int j = 0; j < STACK_MEMORY_ANCHORS && !result; ++j) {
+            uint32_t anchor_id = g_stack_memory[i].anchors[j];
+            if (!anchor_id) break;
+
+            struct window *anchor = window_manager_find_window(&g_window_manager, anchor_id);
+            if (!anchor || window_manager_find_managed_window(&g_window_manager, anchor) != view) continue;
+
+            struct window_node *node = view_find_window_node(view, anchor_id);
+            if (node && node->window_count + 1 < NODE_MAX_WINDOW_COUNT) result = node;
+        }
+
+        memset(&g_stack_memory[i], 0, sizeof(g_stack_memory[i]));
+        return result;
+    }
+
+    return NULL;
+}
+
 struct window_node *view_add_window_node_with_insertion_point(struct view *view, struct window *window, uint32_t insertion_point)
 {
     if (!window_node_is_occupied(view->root) &&

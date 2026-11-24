@@ -2843,6 +2843,7 @@ static void window_manager_validate_windows_on_space(struct window_manager *wm, 
             // This is necessary to make sure that we do not call the AX API for each modification to the tree.
             //
 
+            stack_memory_remember(view, window);
             view_remove_window_node(view, window);
             window_manager_adjust_layer(window, LAYER_NORMAL);
             window_manager_remove_managed_window(wm, window->id);
@@ -2891,7 +2892,12 @@ static void window_manager_check_for_windows_on_space(struct window_manager *wm,
             // This is necessary to make sure that we do not call the AX API for each modification to the tree.
             //
 
-            view_add_window_node(view, window);
+            struct window_node *stack = stack_memory_recall(view, window);
+            if (stack) {
+                view_stack_window_node(stack, window);
+            } else {
+                view_add_window_node(view, window);
+            }
             window_manager_adjust_layer(window, LAYER_BELOW);
             window_manager_add_managed_window(wm, window, view);
             view_set_flag(view, VIEW_IS_DIRTY);
