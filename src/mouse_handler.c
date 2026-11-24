@@ -89,7 +89,7 @@ static MOUSE_HANDLER(mouse_handler)
 
 void mouse_window_info_populate(struct mouse_state *ms, struct mouse_window_info *info)
 {
-    CGRect frame = ms->window->frame;
+    CGRect frame = ms->resize_virtual ? ms->resize_frame : ms->window->frame;
 
     info->dx = frame.origin.x    - ms->window_frame.origin.x;
     info->dy = frame.origin.y    - ms->window_frame.origin.y;

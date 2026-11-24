@@ -1325,16 +1325,28 @@ static void mouse_pop_to_stack_pop_size(struct window *window, CGPoint point)
 //
 static bool mouse_live_resize_proxy_step(struct view *view, uint32_t dragged_wid)
 {
-    if (!g_window_manager.live_resize_proxy) return false;
-    if (!space_is_visible(view->sid))        return false;
-
-    struct window_capture *all = NULL;
-    window_node_capture_windows(view->root, &all);
+    if (!g_window_manager.live_resize_proxy)       return false;
+    if (view && !space_is_visible(view->sid))      return false;
 
     struct window_capture *list = NULL;
-    for (int i = 0; i < ts_buf_len(all); ++i) {
-        if (all[i].window->id != dragged_wid) ts_buf_push(list, all[i]);
+
+    if (view) {
+        struct window_capture *all = NULL;
+        window_node_capture_windows(view->root, &all);
+        for (int i = 0; i < ts_buf_len(all); ++i) {
+            if (all[i].window->id != dragged_wid) ts_buf_push(list, all[i]);
+        }
     }
+
+    //
+    // NOTE: during a modifier resize the dragged window isn't really resized until mouse-up;
+    // show it at its tracked frame with a proxy too.
+    //
+    if (g_mouse_state.resize_virtual && g_mouse_state.window && g_mouse_state.window->id == dragged_wid) {
+        CGRect f = g_mouse_state.resize_frame;
+        ts_buf_push(list, ((struct window_capture) { .window = g_mouse_state.window, .x = f.origin.x, .y = f.origin.y, .w = f.size.width, .h = f.size.height }));
+    }
+
     if (!list) return false;
 
     if (!window_manager_live_resize_is_active() &&
@@ -1512,6 +1524,8 @@ static EVENT_HANDLER(MOUSE_DOWN)
     g_mouse_state.resize_float = false;
     g_mouse_state.move_dragged = false;
     g_mouse_state.drag_far = false;
+    g_mouse_state.resize_virtual = false;
+    g_mouse_state.resize_frame = window->frame;
     g_mouse_state.resize_center = false;
     g_mouse_state.resize_origin = point;
 
@@ -1738,7 +1752,7 @@ static EVENT_HANDLER(MOUSE_UP)
 
         bool can_tile_resize = node && src_view->layout == VIEW_BSP && !g_mouse_state.resize_float &&
                                !mouse_double_click_pending(&g_mouse_state, g_mouse_state.window->id) &&
-                               view_live_resize_node(src_view, node, g_mouse_state.window->id, g_mouse_state.window_frame, g_mouse_state.window->frame, g_mouse_state.direction, true);
+                               view_live_resize_node(src_view, node, g_mouse_state.window->id, g_mouse_state.window_frame, g_mouse_state.resize_virtual ? g_mouse_state.resize_frame : g_mouse_state.window->frame, g_mouse_state.direction, true);
 
         debug("%s: resize end window %d node %d layout %d resize_float %d dblclick %d -> %s\n", __FUNCTION__,
               g_mouse_state.window->id, node != NULL, src_view->layout, g_mouse_state.resize_float,
@@ -1758,6 +1772,18 @@ static EVENT_HANDLER(MOUSE_UP)
     }
 
 err:
+    //
+    // NOTE: a proxied modifier resize of a window that ends up floating (it was floating, or it
+    // floated on release): give the real window the tracked frame. The animation takes over its
+    // proxy. (A tiled window got its frame from the final layout flush already.)
+    //
+    if (g_mouse_state.window && g_mouse_state.resize_virtual &&
+        __sync_bool_compare_and_swap(&g_mouse_state.window->id_ptr, &g_mouse_state.window->id, &g_mouse_state.window->id) &&
+        !window_manager_find_managed_window(&g_window_manager, g_mouse_state.window)) {
+        CGRect f = g_mouse_state.resize_frame;
+        window_manager_animate_window((struct window_capture) { g_mouse_state.window, f.origin.x, f.origin.y, f.size.width, f.size.height });
+    }
+    g_mouse_state.resize_virtual = false;
     window_manager_live_resize_end();
     g_mouse_state.window = NULL;
 res:
@@ -1804,6 +1830,57 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
 
         if (point.x != g_mouse_state.down_location.x || point.y != g_mouse_state.down_location.y) {
             g_mouse_state.move_dragged = true;
+        }
+    } else if (g_mouse_state.current_action == MOUSE_MODE_RESIZE && g_window_manager.live_resize_proxy) {
+        //
+        // NOTE: proxied modifier resize. Track the frame ourselves (from the start frame and the
+        // total cursor movement) and show it by stretching a snapshot; the real window is resized
+        // once, on mouse-up.
+        //
+        uint64_t event_time = read_os_timer();
+        float dt = ((float) event_time - g_mouse_state.last_moved_time) * (1000.0f / (float)read_os_freq());
+        if (dt < 8.0f) goto out;
+
+        CGRect s = g_mouse_state.window_frame;
+        CGPoint o = g_mouse_state.resize_origin;
+        uint8_t dir = g_mouse_state.direction;
+        float gx, gy;
+
+        if (g_mouse_state.resize_center) {
+            float cx = CGRectGetMidX(s), cy = CGRectGetMidY(s);
+            gx = (float) (point.x - o.x) * (o.x >= cx ? 1.0f : -1.0f);
+            gy = (float) (point.y - o.y) * (o.y >= cy ? 1.0f : -1.0f);
+            gx = fmaxf(gx, (100.0f - (float) s.size.width)  / 2.0f);
+            gy = fmaxf(gy, (100.0f - (float) s.size.height) / 2.0f);
+        } else {
+            gx = (float) (point.x - o.x);
+            gy = (float) (point.y - o.y);
+        }
+
+        CGRect f = s;
+        if (g_mouse_state.resize_center) {
+            if (dir & HANDLE_LEFT)   { f.origin.x -= gx; f.size.width  += gx; }
+            if (dir & HANDLE_RIGHT)  {                   f.size.width  += gx; }
+            if (dir & HANDLE_TOP)    { f.origin.y -= gy; f.size.height += gy; }
+            if (dir & HANDLE_BOTTOM) {                   f.size.height += gy; }
+        } else {
+            if (dir & HANDLE_LEFT)   { float d = fminf(gx, (float) s.size.width  - 100.0f); f.origin.x += d; f.size.width  -= d; }
+            if (dir & HANDLE_RIGHT)  { f.size.width  = fmaxf(100.0f, (float) s.size.width  + gx); }
+            if (dir & HANDLE_TOP)    { float d = fminf(gy, (float) s.size.height - 100.0f); f.origin.y += d; f.size.height -= d; }
+            if (dir & HANDLE_BOTTOM) { f.size.height = fmaxf(100.0f, (float) s.size.height + gy); }
+        }
+
+        g_mouse_state.resize_virtual = true;
+        g_mouse_state.resize_frame = f;
+        g_mouse_state.last_moved_time = event_time;
+
+        //
+        // A floating window, or a tiled one whose resize will float it (no split line to move),
+        // has no live layout step below; show just its own proxy here.
+        //
+        struct view *rview = window_manager_find_managed_window(&g_window_manager, g_mouse_state.window);
+        if (!rview || g_mouse_state.resize_float || rview->layout != VIEW_BSP) {
+            mouse_live_resize_proxy_step(NULL, g_mouse_state.window->id);
         }
     } else if (g_mouse_state.current_action == MOUSE_MODE_RESIZE) {
         uint64_t event_time = read_os_timer();
@@ -1971,12 +2048,13 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
 
             struct window_node *node = view_find_window_node(src_view, g_mouse_state.window->id);
             if (node && !mouse_is_stack_tab_edge_grab(node, point)) {
-                if (view_live_resize_node(src_view, node, g_mouse_state.window->id, g_mouse_state.window_frame, g_mouse_state.window->frame, g_mouse_state.direction, true)) {
+                if (view_live_resize_node(src_view, node, g_mouse_state.window->id, g_mouse_state.window_frame, g_mouse_state.resize_virtual ? g_mouse_state.resize_frame : g_mouse_state.window->frame, g_mouse_state.direction, true)) {
                     if (!mouse_live_resize_proxy_step(src_view, g_mouse_state.window->id)) {
                         view_flush_except(src_view, g_mouse_state.window->id);
                     }
                 } else {
                     g_mouse_state.resize_float = true;
+                    if (g_mouse_state.resize_virtual) mouse_live_resize_proxy_step(NULL, g_mouse_state.window->id);
                 }
             }
         }
