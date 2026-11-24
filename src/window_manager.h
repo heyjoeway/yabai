@@ -98,6 +98,7 @@ struct window_manager
     float window_opacity_duration;
     float window_animation_duration;
     int window_animation_easing;
+    bool live_resize_proxy;
     struct rgba_color insert_feedback_color;
     struct scratchpad *scratchpad_window;
 };
@@ -119,6 +120,10 @@ void window_manager_move_window(struct window *window, float x, float y);
 void window_manager_resize_window(struct window *window, float width, float height);
 enum window_op_error window_manager_adjust_window_ratio(struct window_manager *wm, struct window *window, int action, float ratio);
 void window_manager_animate_window(struct window_capture capture);
+bool window_manager_live_resize_is_active(void);
+bool window_manager_live_resize_begin(struct window_capture *window_list, int window_count);
+void window_manager_live_resize_update(struct window_capture *window_list, int window_count);
+void window_manager_live_resize_end(void);
 void window_manager_animate_window_list(struct window_capture *window_list, int window_count);
 void window_manager_set_window_frame(struct window *window, float x, float y, float width, float height);
 int window_manager_find_rank_of_window_in_list(uint32_t wid, uint32_t *window_list, int window_count);

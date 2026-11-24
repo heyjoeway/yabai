@@ -1318,6 +1318,34 @@ static void mouse_pop_to_stack_pop_size(struct window *window, CGPoint point)
     }
 }
 
+//
+// NOTE: one live-resize step with proxies: show every other window of the view at its new frame
+// by stretching its snapshot. Returns false if proxies are off or unavailable (caller then sets
+// real frames instead).
+//
+static bool mouse_live_resize_proxy_step(struct view *view, uint32_t dragged_wid)
+{
+    if (!g_window_manager.live_resize_proxy) return false;
+    if (!space_is_visible(view->sid))        return false;
+
+    struct window_capture *all = NULL;
+    window_node_capture_windows(view->root, &all);
+
+    struct window_capture *list = NULL;
+    for (int i = 0; i < ts_buf_len(all); ++i) {
+        if (all[i].window->id != dragged_wid) ts_buf_push(list, all[i]);
+    }
+    if (!list) return false;
+
+    if (!window_manager_live_resize_is_active() &&
+        !window_manager_live_resize_begin(list, ts_buf_len(list))) {
+        return false;
+    }
+
+    window_manager_live_resize_update(list, ts_buf_len(list));
+    return true;
+}
+
 static inline bool view_is_empty_bsp(struct view *view)
 {
     return view && view->layout == VIEW_BSP && view->root && !view->root->left && !view->root->right && view->root->window_count == 0;
@@ -1730,6 +1758,7 @@ static EVENT_HANDLER(MOUSE_UP)
     }
 
 err:
+    window_manager_live_resize_end();
     g_mouse_state.window = NULL;
 res:
     g_mouse_state.current_action = MOUSE_MODE_NONE;
@@ -1936,13 +1965,16 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
         uint64_t now = read_os_timer();
         float dt = ((float) now - g_mouse_state.last_moved_time) * (1000.0f / (float) read_os_freq());
         debug("%s: live resize window %d dt %.1f\n", __FUNCTION__, g_mouse_state.window->id, dt);
-        if (g_mouse_state.current_action == MOUSE_MODE_RESIZE || dt >= 33.0f) {
+        float min_dt = g_window_manager.live_resize_proxy ? 8.0f : 33.0f;
+        if (g_mouse_state.current_action == MOUSE_MODE_RESIZE || dt >= min_dt) {
             if (g_mouse_state.current_action != MOUSE_MODE_RESIZE) g_mouse_state.last_moved_time = now;
 
             struct window_node *node = view_find_window_node(src_view, g_mouse_state.window->id);
             if (node && !mouse_is_stack_tab_edge_grab(node, point)) {
                 if (view_live_resize_node(src_view, node, g_mouse_state.window->id, g_mouse_state.window_frame, g_mouse_state.window->frame, g_mouse_state.direction, true)) {
-                    view_flush_except(src_view, g_mouse_state.window->id);
+                    if (!mouse_live_resize_proxy_step(src_view, g_mouse_state.window->id)) {
+                        view_flush_except(src_view, g_mouse_state.window->id);
+                    }
                 } else {
                     g_mouse_state.resize_float = true;
                 }
@@ -2225,6 +2257,7 @@ static EVENT_HANDLER(SYSTEM_WOKE)
         insert_feedback_destroy(g_mouse_state.feedback_node);
         g_mouse_state.feedback_node = NULL;
     }
+    window_manager_live_resize_end();
     g_mouse_state.window = NULL;
     g_mouse_state.current_action = MOUSE_MODE_NONE;
 

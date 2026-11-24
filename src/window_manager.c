@@ -702,6 +702,176 @@ void window_manager_animate_window_list_async(struct window_capture *window_list
     CVDisplayLinkStart(link);
 }
 
+//
+// NOTE: live resize with proxies (live_resize_proxy). Instead of asking every neighbouring app to
+// really resize ~30 times a second while a split line is dragged, snapshot those windows into
+// proxies once (the same proxies the animation system uses), swap them in, and only re-stretch
+// the proxies on each step. The proxies are registered in window_animations_table, so when the
+// drag ends the normal final flush (an animation) takes them over and settles the real windows.
+// Anything not taken over gets its real frame set and is swapped back out here.
+//
+struct live_resize_session
+{
+    int cid;
+    struct window_animation *list;
+    int count;
+};
+
+static struct live_resize_session *g_live_resize;
+
+bool window_manager_live_resize_is_active(void)
+{
+    return g_live_resize != NULL;
+}
+
+static void window_manager_live_resize_free(struct live_resize_session *s)
+{
+    for (int i = 0; i < s->count; ++i) {
+        if (!__atomic_load_n(&s->list[i].skip, __ATOMIC_RELAXED)) {
+            window_manager_destroy_window_proxy(s->cid, &s->list[i].proxy);
+        }
+    }
+
+    SLSReleaseConnection(s->cid);
+    free(s->list);
+    free(s);
+}
+
+bool window_manager_live_resize_begin(struct window_capture *window_list, int window_count)
+{
+    if (g_live_resize)    return true;
+    if (window_count < 1) return false;
+
+    struct live_resize_session *s = calloc(1, sizeof(struct live_resize_session));
+    SLSNewConnection(0, &s->cid);
+    s->list  = calloc(window_count, sizeof(struct window_animation));
+    s->count = window_count;
+
+    pthread_mutex_lock(&g_window_manager.window_animations_lock);
+
+    //
+    // NOTE: don't start while any of these windows is still animating; try again next step.
+    //
+    for (int i = 0; i < window_count; ++i) {
+        uint32_t wid = window_list[i].window->id;
+        if (table_find(&g_window_manager.window_animations_table, &wid)) {
+            pthread_mutex_unlock(&g_window_manager.window_animations_lock);
+            s->count = 0;
+            window_manager_live_resize_free(s);
+            return false;
+        }
+    }
+
+    int thread_count = 0;
+    pthread_t *threads = ts_alloc_list(pthread_t, window_count);
+
+    for (int i = 0; i < window_count; ++i) {
+        s->list[i].window = window_list[i].window;
+        s->list[i].wid    = window_list[i].window->id;
+        s->list[i].x      = window_list[i].x;
+        s->list[i].y      = window_list[i].y;
+        s->list[i].w      = window_list[i].w;
+        s->list[i].h      = window_list[i].h;
+        s->list[i].cid    = s->cid;
+        s->list[i].skip   = false;
+
+        pthread_t thread;
+        if (pthread_create(&thread, NULL, &window_manager_build_window_proxy_thread_proc, &s->list[i]) == 0) {
+            threads[thread_count++] = thread;
+        } else {
+            window_manager_build_window_proxy_thread_proc(&s->list[i]);
+        }
+    }
+
+    for (int i = 0; i < thread_count; ++i) pthread_join(threads[i], NULL);
+
+    //
+    // NOTE: a proxy can't be built without a snapshot (e.g. no Screen Recording permission);
+    // fall back to resizing the real windows.
+    //
+    for (int i = 0; i < window_count; ++i) {
+        if (!s->list[i].proxy.id) {
+            pthread_mutex_unlock(&g_window_manager.window_animations_lock);
+            window_manager_live_resize_free(s);
+            return false;
+        }
+    }
+
+    for (int i = 0; i < window_count; ++i) {
+        table_add(&g_window_manager.window_animations_table, &s->list[i].wid, &s->list[i]);
+    }
+
+    pthread_mutex_unlock(&g_window_manager.window_animations_lock);
+
+    SLSDisableUpdate(s->cid);
+    scripting_addition_swap_window_proxy_in(s->list, s->count);
+    window_manager_notify_jankyborders(s->list, s->count, 1325, true, false);
+    SLSReenableUpdate(s->cid);
+
+    g_live_resize = s;
+    return true;
+}
+
+void window_manager_live_resize_update(struct window_capture *window_list, int window_count)
+{
+    struct live_resize_session *s = g_live_resize;
+    if (!s) return;
+
+    CFTypeRef transaction = SLSTransactionCreate(s->cid);
+    for (int i = 0; i < s->count; ++i) {
+        struct window_animation *a = &s->list[i];
+        if (__atomic_load_n(&a->skip, __ATOMIC_RELAXED)) continue;
+
+        for (int j = 0; j < window_count; ++j) {
+            if (window_list[j].window != a->window) continue;
+
+            a->x = window_list[j].x; a->y = window_list[j].y;
+            a->w = window_list[j].w; a->h = window_list[j].h;
+            a->proxy.tx = a->x; a->proxy.ty = a->y;
+            a->proxy.tw = a->w; a->proxy.th = a->h;
+
+            CGAffineTransform translate = CGAffineTransformMakeTranslation(-a->proxy.tx, -a->proxy.ty);
+            CGAffineTransform scale = CGAffineTransformMakeScale(a->proxy.frame.size.width / a->proxy.tw, a->proxy.frame.size.height / a->proxy.th);
+            SLSTransactionSetWindowTransform(transaction, a->proxy.id, 0, 0, CGAffineTransformConcat(translate, scale));
+            break;
+        }
+    }
+    SLSTransactionCommit(transaction, 0);
+    CFRelease(transaction);
+}
+
+void window_manager_live_resize_end(void)
+{
+    struct live_resize_session *s = g_live_resize;
+    if (!s) return;
+    g_live_resize = NULL;
+
+    //
+    // NOTE: windows the final flush animated were taken over (skip = true) and are no longer ours.
+    // The rest get their real frame set to what was shown, and are swapped back out shortly after,
+    // once the apps have had a moment to redraw at the new size.
+    //
+    pthread_mutex_lock(&g_window_manager.window_animations_lock);
+    for (int i = 0; i < s->count; ++i) {
+        if (__atomic_load_n(&s->list[i].skip, __ATOMIC_RELAXED)) continue;
+        table_remove(&g_window_manager.window_animations_table, &s->list[i].wid);
+    }
+    pthread_mutex_unlock(&g_window_manager.window_animations_lock);
+
+    for (int i = 0; i < s->count; ++i) {
+        if (__atomic_load_n(&s->list[i].skip, __ATOMIC_RELAXED)) continue;
+        window_manager_set_window_frame(s->list[i].window, s->list[i].x, s->list[i].y, s->list[i].w, s->list[i].h);
+    }
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.08f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        SLSDisableUpdate(s->cid);
+        window_manager_notify_jankyborders(s->list, s->count, 1326, true, false);
+        scripting_addition_swap_window_proxy_out(s->list, s->count);
+        SLSReenableUpdate(s->cid);
+        window_manager_live_resize_free(s);
+    });
+}
+
 void window_manager_animate_window_list(struct window_capture *window_list, int window_count)
 {
     TIME_FUNCTION;
