@@ -804,6 +804,7 @@ static EVENT_HANDLER(WINDOW_RESIZED)
 
             if (!g_mouse_state.window || g_mouse_state.window != window) {
                 struct view *view = window_manager_find_managed_window(&g_window_manager, window);
+
                 if (view) {
                     struct window_node *node = view_find_window_node(view, window->id);
                     if (node && (AX_DIFF(node->area.x, new_frame.origin.x)   ||
@@ -815,7 +816,15 @@ static EVENT_HANDLER(WINDOW_RESIZED)
                                        AX_DIFF(node->zoom->area.y, new_frame.origin.y)   ||
                                        AX_DIFF(node->zoom->area.w, new_frame.size.width) ||
                                        AX_DIFF(node->zoom->area.h, new_frame.size.height))) {
-                        if (space_is_visible(view->sid)) {
+                        //
+                        // NOTE: a tiled window resized (by something other than yabai) right after
+                        // a double-click, i.e. macOS title-bar maximize/zoom, floats at its new
+                        // size instead of snapping back.
+                        //
+                        if (mouse_double_click_pending(&g_mouse_state, window->id)) {
+                            g_mouse_state.dblclick_wid = 0;
+                            window_manager_make_window_floating(&g_space_manager, &g_window_manager, window, true, false);
+                        } else if (space_is_visible(view->sid)) {
                             window_node_flush(node);
                         } else {
                             view_set_flag(view, VIEW_IS_DIRTY);
@@ -1191,6 +1200,7 @@ static inline bool mouse_window_was_moved(void)
 //
 static bool mouse_floating_window_is_armed(void)
 {
+    if (g_mouse_state.shake_floated)                              return false;
     if (!mouse_window_can_tile_from_float(g_mouse_state.window)) return false;
     if (g_mouse_state.current_action == MOUSE_MODE_MOVE)          return true;
     return g_mouse_state.current_action == MOUSE_MODE_NONE && g_mouse_state.shake_armed && mouse_window_was_moved();
@@ -1198,6 +1208,7 @@ static bool mouse_floating_window_is_armed(void)
 
 static bool mouse_snap_candidate(struct view *src_view)
 {
+    if (g_mouse_state.shake_floated)                                          return false;
     if (!src_view && !mouse_window_can_tile_from_float(g_mouse_state.window)) return false;
     if (g_mouse_state.current_action == MOUSE_MODE_RESIZE)                    return false;
 
@@ -1342,6 +1353,8 @@ static EVENT_HANDLER(MOUSE_DOWN)
     g_mouse_state.direction = 0;
     mouse_shake_reset(point.x);
     g_mouse_state.snap_zone = MOUSE_SNAP_NONE;
+    g_mouse_state.shake_floated = false;
+    g_mouse_state.resize_float = false;
 
     int64_t button = CGEventGetIntegerValueField(context, kCGMouseEventButtonNumber);
     uint8_t mod = (uint8_t) param1;
@@ -1350,6 +1363,12 @@ static EVENT_HANDLER(MOUSE_DOWN)
         g_mouse_state.current_action = g_mouse_state.action1;
     } else if (button == kCGMouseButtonRight && g_mouse_state.modifier == mod) {
         g_mouse_state.current_action = g_mouse_state.action2;
+    }
+
+    if (button == kCGMouseButtonLeft && g_mouse_state.current_action == MOUSE_MODE_NONE &&
+        CGEventGetIntegerValueField(context, kCGMouseEventClickState) == 2) {
+        g_mouse_state.dblclick_wid = window->id;
+        g_mouse_state.dblclick_time = read_os_timer();
     }
 
     if (g_mouse_state.current_action == MOUSE_MODE_RESIZE) {
@@ -1474,8 +1493,19 @@ static EVENT_HANDLER(MOUSE_UP)
         // NOTE: with mouse_drop_float on, resizing a window that fills the whole space (a lone
         // tile or a full-screen stack) floats it at its new size.
         //
+        //
+        // NOTE: finish a live resize. If a moved edge was the edge of the screen (no split line
+        // to move), or the resize came from a title-bar double-click, float the window at its
+        // new size instead of snapping it back.
+        //
         struct window_node *node = view_find_window_node(src_view, g_mouse_state.window->id);
-        if (g_mouse_state.drop_float && info.changed_size && node && node == src_view->root) {
+        bool can_tile_resize = node && src_view->layout == VIEW_BSP && !g_mouse_state.resize_float &&
+                               !mouse_double_click_pending(&g_mouse_state, g_mouse_state.window->id) &&
+                               view_live_resize_node(src_view, node, g_mouse_state.window_frame, g_mouse_state.window->frame, true);
+
+        if (can_tile_resize) {
+            view_flush(src_view);
+        } else if (g_mouse_state.drop_float || mouse_double_click_pending(&g_mouse_state, g_mouse_state.window->id)) {
             window_manager_make_window_floating(&g_space_manager, &g_window_manager, g_mouse_state.window, true, false);
         } else {
             mouse_drop_try_adjust_bsp_grid(&g_window_manager, src_view, g_mouse_state.window, &info);
@@ -1537,6 +1567,25 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
 
     if (!src_view && g_mouse_state.current_action == MOUSE_MODE_NONE && window_check_flag(g_mouse_state.window, WINDOW_FLOAT)) {
         mouse_shake_update(point.x);
+    }
+
+    //
+    // NOTE: shaking a tiled window while dragging it floats it right away, and turns off drop
+    // zones and snapping for the rest of the drag.
+    //
+    if (src_view && !g_mouse_state.shake_floated && g_mouse_state.current_action != MOUSE_MODE_RESIZE) {
+        struct mouse_window_info shake_info;
+        mouse_window_info_populate(&g_mouse_state, &shake_info);
+        if (shake_info.changed_position && !shake_info.changed_size) {
+            mouse_shake_update(point.x);
+            if (g_mouse_state.shake_armed) {
+                mouse_clear_feedback();
+                g_mouse_state.snap_zone = MOUSE_SNAP_NONE;
+                window_manager_make_window_floating(&g_space_manager, &g_window_manager, g_mouse_state.window, true, false);
+                g_mouse_state.shake_floated = window_check_flag(g_mouse_state.window, WINDOW_FLOAT);
+                if (g_mouse_state.shake_floated) goto out;
+            }
+        }
     }
 
     if (mouse_snap_candidate(src_view)) {
@@ -1621,6 +1670,24 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
                 g_mouse_state.feedback_node->insert_dir = 0;
                 insert_feedback_destroy(g_mouse_state.feedback_node);
                 g_mouse_state.feedback_node = NULL;
+            }
+        }
+    } else if (info.changed_size && !g_mouse_state.resize_float && src_view->layout == VIEW_BSP) {
+        //
+        // NOTE: live resize: move the split lines with the window's edges as it is resized.
+        //
+        uint64_t now = read_os_timer();
+        float dt = ((float) now - g_mouse_state.last_moved_time) * (1000.0f / (float) read_os_freq());
+        if (g_mouse_state.current_action == MOUSE_MODE_RESIZE || dt >= 33.0f) {
+            if (g_mouse_state.current_action != MOUSE_MODE_RESIZE) g_mouse_state.last_moved_time = now;
+
+            struct window_node *node = view_find_window_node(src_view, g_mouse_state.window->id);
+            if (node) {
+                if (view_live_resize_node(src_view, node, g_mouse_state.window_frame, g_mouse_state.window->frame, true)) {
+                    view_flush_except(src_view, g_mouse_state.window->id);
+                } else {
+                    g_mouse_state.resize_float = true;
+                }
             }
         }
     }

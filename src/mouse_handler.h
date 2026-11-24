@@ -85,6 +85,10 @@ struct mouse_state
     float shake_extreme_x;
     uint64_t shake_start_time;
     int snap_zone;
+    bool shake_floated;
+    bool resize_float;
+    uint32_t dblclick_wid;
+    uint64_t dblclick_time;
     enum mouse_mode current_action;
     CGPoint down_location;
     uint64_t last_moved_time;
@@ -120,6 +124,7 @@ void mouse_drop_action_stack(struct window_manager *wm, struct view *src_view, s
 void mouse_drop_action_swap(struct window_manager *wm, struct view *src_view, struct window_node *src_node, struct window *src_window, struct view *dst_view, struct window_node *dst_node, struct window *dst_window);
 void mouse_drop_action_warp(struct window_manager *wm, struct view *src_view, struct window_node *src_node, struct window *src_window, struct view *dst_view, struct window_node *dst_node, struct window *dst_window, enum window_node_split split, enum window_node_child child);
 bool mouse_window_can_tile_from_float(struct window *window);
+bool mouse_double_click_pending(struct mouse_state *ms, uint32_t wid);
 enum mouse_snap_zone mouse_determine_snap_zone(CGPoint point, struct view **dst_view, uint32_t *did);
 void mouse_drop_snap(struct space_manager *sm, struct window_manager *wm, struct view *src_view, struct window *window, struct view *dst_view, uint32_t did, enum mouse_snap_zone zone);
 void mouse_drop_floating_window(struct window_manager *wm, struct view *dst_view, struct window_node *dst_node, struct window *src_window, struct window *dst_window, enum mouse_drop_action action);

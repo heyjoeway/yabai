@@ -273,6 +273,7 @@ void mouse_drop_floating_window(struct window_manager *wm, struct view *dst_view
     }
 
     window_clear_flag(src_window, WINDOW_FLOAT);
+    window_manager_adjust_layer(src_window, LAYER_BELOW);
     struct window_node *node = view_add_window_node_with_insertion_point(dst_view, src_window, dst_window->id);
     window_manager_add_managed_window(wm, src_window, dst_view);
 
@@ -289,6 +290,25 @@ void mouse_drop_floating_window(struct window_manager *wm, struct view *dst_view
 //
 #define SNAP_EDGE_THRESHOLD 3.0f
 
+//
+// NOTE: SLSCopyBestManagedDisplayForPoint (display_manager_point_display_id) returns the
+// *nearest* display even for points outside every display, so it can't tell us whether a
+// screen edge has a neighbouring display. CGGetDisplaysWithPoint returns 0 displays there.
+//
+static bool point_is_on_a_display(CGPoint point)
+{
+    uint32_t count = 0;
+    CGGetDisplaysWithPoint(point, 0, NULL, &count);
+    return count > 0;
+}
+
+bool mouse_double_click_pending(struct mouse_state *ms, uint32_t wid)
+{
+    if (!ms->dblclick_wid || ms->dblclick_wid != wid) return false;
+    float elapsed = (float) (read_os_timer() - ms->dblclick_time) / (float) read_os_freq();
+    return elapsed <= 1.0f;
+}
+
 enum mouse_snap_zone mouse_determine_snap_zone(CGPoint point, struct view **dst_view, uint32_t *did)
 {
     *did = display_manager_point_display_id(point);
@@ -304,11 +324,11 @@ enum mouse_snap_zone mouse_determine_snap_zone(CGPoint point, struct view **dst_
 
     enum mouse_snap_zone zone = MOUSE_SNAP_NONE;
 
-    if (point.x <= left + SNAP_EDGE_THRESHOLD && !display_manager_point_display_id((CGPoint) { left - 2.0f, point.y })) {
+    if (point.x <= left + SNAP_EDGE_THRESHOLD && !point_is_on_a_display((CGPoint) { left - 2.0f, point.y })) {
         zone = MOUSE_SNAP_LEFT;
-    } else if (point.x >= right - SNAP_EDGE_THRESHOLD && !display_manager_point_display_id((CGPoint) { right + 2.0f, point.y })) {
+    } else if (point.x >= right - SNAP_EDGE_THRESHOLD && !point_is_on_a_display((CGPoint) { right + 2.0f, point.y })) {
         zone = MOUSE_SNAP_RIGHT;
-    } else if (point.y <= top + SNAP_EDGE_THRESHOLD && !display_manager_point_display_id((CGPoint) { point.x, top - 2.0f })) {
+    } else if (point.y <= top + SNAP_EDGE_THRESHOLD && !point_is_on_a_display((CGPoint) { point.x, top - 2.0f })) {
         zone = MOUSE_SNAP_TOP;
     }
 
@@ -343,6 +363,7 @@ void mouse_drop_snap(struct space_manager *sm, struct window_manager *wm, struct
         window_clear_flag(window, WINDOW_FLOAT);
     }
 
+    window_manager_adjust_layer(window, LAYER_BELOW);
     view_add_window_node_at_root_side(dst_view, window, zone == MOUSE_SNAP_LEFT ? CHILD_FIRST : CHILD_SECOND);
     window_manager_add_managed_window(wm, window, dst_view);
     view_flush(dst_view);

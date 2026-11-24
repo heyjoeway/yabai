@@ -345,6 +345,62 @@ static void window_node_destroy(struct window_node *node)
     free(node);
 }
 
+//
+// NOTE: live resize. Given the window's frame at mouse-down (start) and now, find which edges
+// moved and set the split ratio of the fence on each moved edge so the split line follows the
+// window's edge. Returns false (and changes nothing) if a moved edge has no fence, i.e. it is
+// the edge of the screen/space; the caller floats the window in that case.
+//
+struct window_node *window_node_fence(struct window_node *node, int dir);
+
+bool view_live_resize_node(struct view *view, struct window_node *node, CGRect start, CGRect now, bool apply)
+{
+    bool left   = fabsf((float) (now.origin.x - start.origin.x)) >= 1.0f;
+    bool right  = fabsf((float) (CGRectGetMaxX(now) - CGRectGetMaxX(start))) >= 1.0f;
+    bool top    = fabsf((float) (now.origin.y - start.origin.y)) >= 1.0f;
+    bool bottom = fabsf((float) (CGRectGetMaxY(now) - CGRectGetMaxY(start))) >= 1.0f;
+
+    struct window_node *w = left   ? window_node_fence(node, DIR_WEST)  : NULL;
+    struct window_node *e = right  ? window_node_fence(node, DIR_EAST)  : NULL;
+    struct window_node *n = top    ? window_node_fence(node, DIR_NORTH) : NULL;
+    struct window_node *s = bottom ? window_node_fence(node, DIR_SOUTH) : NULL;
+
+    if ((left && !w) || (right && !e) || (top && !n) || (bottom && !s)) return false;
+    if (!apply) return true;
+
+    int gap = window_node_get_gap(view);
+
+    if (e) e->ratio = clampf_range((float) (CGRectGetMaxX(now)        - e->area.x) / (float) (e->area.w - gap), 0.1f, 0.9f);
+    if (w) w->ratio = clampf_range((float) (now.origin.x - gap        - w->area.x) / (float) (w->area.w - gap), 0.1f, 0.9f);
+    if (s) s->ratio = clampf_range((float) (CGRectGetMaxY(now)        - s->area.y) / (float) (s->area.h - gap), 0.1f, 0.9f);
+    if (n) n->ratio = clampf_range((float) (now.origin.y - gap        - n->area.y) / (float) (n->area.h - gap), 0.1f, 0.9f);
+
+    view_update(view);
+    return true;
+}
+
+//
+// NOTE: flush every window in the view except the one being dragged, so we don't fight the
+// user's live resize of it.
+//
+void view_flush_except(struct view *view, uint32_t wid)
+{
+    if (!space_is_visible(view->sid)) {
+        view_set_flag(view, VIEW_IS_DIRTY);
+        return;
+    }
+
+    struct window_capture *all = NULL;
+    window_node_capture_windows(view->root, &all);
+
+    struct window_capture *list = NULL;
+    for (int i = 0; i < ts_buf_len(all); ++i) {
+        if (all[i].window->id != wid) ts_buf_push(list, all[i]);
+    }
+
+    if (list) window_manager_animate_window_list(list, ts_buf_len(list));
+}
+
 static void window_node_clear_zoom(struct window_node *node)
 {
     node->zoom = NULL;
