@@ -1380,6 +1380,23 @@ static EVENT_HANDLER(MOUSE_DOWN)
         if (point.y < frame_mid.y) g_mouse_state.direction |= HANDLE_TOP;
         if (point.x > frame_mid.x) g_mouse_state.direction |= HANDLE_RIGHT;
         if (point.y > frame_mid.y) g_mouse_state.direction |= HANDLE_BOTTOM;
+
+        //
+        // NOTE: the quadrant picks a corner (two edges). For a tiled window, drop any edge of that
+        // corner that lies on the screen edge (no split line to move), so a diagonal drag resizes
+        // the split instead of floating the window. If neither edge has a split line (e.g. a
+        // full-screen tile), keep both: resizing then floats the window.
+        //
+        struct view *resize_view = window_manager_find_managed_window(&g_window_manager, window);
+        struct window_node *resize_node = resize_view ? view_find_window_node(resize_view, window->id) : NULL;
+        if (resize_node) {
+            uint8_t dir = g_mouse_state.direction, keep = 0;
+            if ((dir & HANDLE_LEFT)   && window_node_fence(resize_node, DIR_WEST))  keep |= HANDLE_LEFT;
+            if ((dir & HANDLE_RIGHT)  && window_node_fence(resize_node, DIR_EAST))  keep |= HANDLE_RIGHT;
+            if ((dir & HANDLE_TOP)    && window_node_fence(resize_node, DIR_NORTH)) keep |= HANDLE_TOP;
+            if ((dir & HANDLE_BOTTOM) && window_node_fence(resize_node, DIR_SOUTH)) keep |= HANDLE_BOTTOM;
+            if (keep) g_mouse_state.direction = keep;
+        }
     }
 
 out:
