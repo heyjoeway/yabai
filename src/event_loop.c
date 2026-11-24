@@ -1371,7 +1371,20 @@ static EVENT_HANDLER(MOUSE_DOWN)
         g_mouse_state.dblclick_time = read_os_timer();
     }
 
-    debug("%s: window %d action %d frame {%.0f,%.0f %.0fx%.0f}\n", __FUNCTION__, window->id, g_mouse_state.current_action,
+    if (g_mouse_state.current_action == MOUSE_MODE_NONE) {
+        //
+        // NOTE: remember which edges a native (non-modifier) resize grabbed: the ones within a few
+        // px of the cursor. Live resize follows only these.
+        //
+        const float grab = 8.0f;
+        CGRect f = window->frame;
+        if (fabsf((float) (point.x - f.origin.x))           <= grab) g_mouse_state.direction |= HANDLE_LEFT;
+        if (fabsf((float) (point.x - CGRectGetMaxX(f)))     <= grab) g_mouse_state.direction |= HANDLE_RIGHT;
+        if (fabsf((float) (point.y - f.origin.y))           <= grab) g_mouse_state.direction |= HANDLE_TOP;
+        if (fabsf((float) (point.y - CGRectGetMaxY(f)))     <= grab) g_mouse_state.direction |= HANDLE_BOTTOM;
+    }
+
+    debug("%s: window %d action %d handles 0x%x frame {%.0f,%.0f %.0fx%.0f}\n", __FUNCTION__, window->id, g_mouse_state.current_action, g_mouse_state.direction,
           window->frame.origin.x, window->frame.origin.y, window->frame.size.width, window->frame.size.height);
 
     if (g_mouse_state.current_action == MOUSE_MODE_RESIZE) {
@@ -1521,7 +1534,7 @@ static EVENT_HANDLER(MOUSE_UP)
         struct window_node *node = view_find_window_node(src_view, g_mouse_state.window->id);
         bool can_tile_resize = node && src_view->layout == VIEW_BSP && !g_mouse_state.resize_float &&
                                !mouse_double_click_pending(&g_mouse_state, g_mouse_state.window->id) &&
-                               view_live_resize_node(src_view, node, g_mouse_state.window_frame, g_mouse_state.window->frame, true);
+                               view_live_resize_node(src_view, node, g_mouse_state.window_frame, g_mouse_state.window->frame, g_mouse_state.direction, true);
 
         debug("%s: resize end window %d node %d layout %d resize_float %d dblclick %d -> %s\n", __FUNCTION__,
               g_mouse_state.window->id, node != NULL, src_view->layout, g_mouse_state.resize_float,
@@ -1709,7 +1722,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
 
             struct window_node *node = view_find_window_node(src_view, g_mouse_state.window->id);
             if (node) {
-                if (view_live_resize_node(src_view, node, g_mouse_state.window_frame, g_mouse_state.window->frame, true)) {
+                if (view_live_resize_node(src_view, node, g_mouse_state.window_frame, g_mouse_state.window->frame, g_mouse_state.direction, true)) {
                     view_flush_except(src_view, g_mouse_state.window->id);
                 } else {
                     g_mouse_state.resize_float = true;

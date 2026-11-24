@@ -353,12 +353,19 @@ static void window_node_destroy(struct window_node *node)
 //
 struct window_node *window_node_fence(struct window_node *node, int dir);
 
-bool view_live_resize_node(struct view *view, struct window_node *node, CGRect start, CGRect now, bool apply)
+bool view_live_resize_node(struct view *view, struct window_node *node, CGRect start, CGRect now, uint8_t handles, bool apply)
 {
-    bool left   = fabsf((float) (now.origin.x - start.origin.x)) >= 1.0f;
-    bool right  = fabsf((float) (CGRectGetMaxX(now) - CGRectGetMaxX(start))) >= 1.0f;
-    bool top    = fabsf((float) (now.origin.y - start.origin.y)) >= 1.0f;
-    bool bottom = fabsf((float) (CGRectGetMaxY(now) - CGRectGetMaxY(start))) >= 1.0f;
+    //
+    // NOTE: only follow the edges the user actually grabbed (handles). Apps that snap their size
+    // to a step (terminals) or report position before size can make the *other* edges jitter
+    // during a resize; those must not count as moved. With no handles known, fall back to
+    // detecting movement with a tolerance.
+    //
+    float tol = handles ? 1.0f : 16.0f;
+    bool left   = (!handles || (handles & HANDLE_LEFT))   && fabsf((float) (now.origin.x - start.origin.x)) >= tol;
+    bool right  = (!handles || (handles & HANDLE_RIGHT))  && fabsf((float) (CGRectGetMaxX(now) - CGRectGetMaxX(start))) >= tol;
+    bool top    = (!handles || (handles & HANDLE_TOP))    && fabsf((float) (now.origin.y - start.origin.y)) >= tol;
+    bool bottom = (!handles || (handles & HANDLE_BOTTOM)) && fabsf((float) (CGRectGetMaxY(now) - CGRectGetMaxY(start))) >= tol;
 
     struct window_node *w = left   ? window_node_fence(node, DIR_WEST)  : NULL;
     struct window_node *e = right  ? window_node_fence(node, DIR_EAST)  : NULL;
