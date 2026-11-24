@@ -2142,54 +2142,87 @@ void window_manager_send_window_to_space(struct space_manager *sm, struct window
 // space's root node); everything else is left floating where it is. Used at startup, right
 // after the rules have floated everything. Returns the number of windows stacked.
 //
+static bool window_manager_is_large_floating_window(struct window *window, float fraction)
+{
+    if (!window || !window->is_root || !window_check_flag(window, WINDOW_FLOAT)) return false;
+    if (!mouse_window_can_tile_from_float(window))                              return false;
+
+    uint32_t did = window_display_id(window->id);
+    if (!did) return false;
+
+    CGRect bounds = display_bounds_constrained(did, false);
+    float area = (float) (window->frame.size.width * window->frame.size.height);
+    return area >= fraction * (float) (bounds.size.width * bounds.size.height);
+}
+
 int window_manager_stack_large_floating_windows(struct space_manager *sm, struct window_manager *wm, float fraction)
 {
     int count = 0;
 
+    //
+    // NOTE: collect the spaces that have large floating windows.
+    //
+    uint64_t sids[64];
+    int sid_count = 0;
+
     table_for (struct window *window, wm->window, {
-        if (!window->is_root || !window_check_flag(window, WINDOW_FLOAT)) continue;
-        if (!mouse_window_can_tile_from_float(window))                     continue;
+        if (!window_manager_is_large_floating_window(window, fraction)) continue;
 
-        uint32_t did = window_display_id(window->id);
         uint64_t sid = window_space(window->id);
-        if (!did || !sid) continue;
+        if (!sid) continue;
 
-        struct view *view = space_manager_find_view(sm, sid);
+        bool seen = false;
+        for (int j = 0; j < sid_count; ++j) if (sids[j] == sid) { seen = true; break; }
+        if (!seen && sid_count < 64) sids[sid_count++] = sid;
+    })
+
+    for (int s = 0; s < sid_count; ++s) {
+        struct view *view = space_manager_find_view(sm, sids[s]);
         if (!view || view->layout != VIEW_BSP) continue;
 
-        CGRect bounds = display_bounds_constrained(did, false);
-        float area = (float) (window->frame.size.width * window->frame.size.height);
-        if (area < fraction * (float) (bounds.size.width * bounds.size.height)) continue;
-
-        struct window_node *root = view->root;
-        bool is_leaf = !root->left && !root->right;
-
         //
-        // NOTE: if the space already has a split layout, stack onto its first leaf instead.
+        // NOTE: stack in on-screen order, back to front, so the frontmost window ends up as the
+        // most recently used (front tab) and the stack's recency order matches what was visible.
         //
-        struct window_node *target = is_leaf ? root : window_node_find_first_leaf(root);
-        if (target->window_count + 1 >= NODE_MAX_WINDOW_COUNT) continue;
+        int z_count = 0;
+        uint32_t *z_list = space_window_list(view->sid, &z_count, false);
+        if (!z_list) continue;
 
-        window_clear_flag(window, WINDOW_FLOAT);
-        window_manager_adjust_layer(window, LAYER_BELOW);
+        struct window_node *target = NULL;
 
-        if (target->window_count == 0) {
-            view_add_window_node(view, window);
-        } else {
-            view_stack_window_node(target, window);
+        for (int i = z_count - 1; i >= 0; --i) {
+            struct window *window = window_manager_find_window(wm, z_list[i]);
+            if (!window_manager_is_large_floating_window(window, fraction)) continue;
+            if (window_space(window->id) != view->sid)                      continue;
+
+            if (!target) {
+                struct window_node *root = view->root;
+                target = (!root->left && !root->right) ? root : window_node_find_first_leaf(root);
+            }
+
+            if (target->window_count + 1 >= NODE_MAX_WINDOW_COUNT) break;
+
+            window_clear_flag(window, WINDOW_FLOAT);
+            window_manager_adjust_layer(window, LAYER_BELOW);
+
+            if (target->window_count == 0) {
+                view_add_window_node(view, window);
+            } else {
+                view_stack_window_node(target, window);
+            }
+
+            window_manager_add_managed_window(wm, window, view);
+            ++count;
         }
 
-        window_manager_add_managed_window(wm, window, view);
-        view_set_flag(view, VIEW_IS_DIRTY);
-        ++count;
-    })
-
-    table_for (struct view *view, sm->view, {
-        if (view_check_flag(view, VIEW_IS_DIRTY)) {
+        if (target) {
+            //
+            // NOTE: lay the stack out (tab insets) and order it front-to-back by recency.
+            //
             view_update(view);
-            view_flush(view);
+            window_node_restack(view, target);
         }
-    })
+    }
 
     return count;
 }
