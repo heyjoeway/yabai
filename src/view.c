@@ -365,6 +365,13 @@ bool view_live_resize_node(struct view *view, struct window_node *node, CGRect s
     struct window_node *n = top    ? window_node_fence(node, DIR_NORTH) : NULL;
     struct window_node *s = bottom ? window_node_fence(node, DIR_SOUTH) : NULL;
 
+    debug("%s: wid %d start {%.0f,%.0f %.0fx%.0f} now {%.0f,%.0f %.0fx%.0f} area {%.0f,%.0f %.0fx%.0f} edges L%d R%d T%d B%d fences W%d E%d N%d S%d\n", __FUNCTION__,
+          node->window_count ? node->window_list[0] : 0,
+          start.origin.x, start.origin.y, start.size.width, start.size.height,
+          now.origin.x, now.origin.y, now.size.width, now.size.height,
+          node->area.x, node->area.y, node->area.w, node->area.h,
+          left, right, top, bottom, w != NULL, e != NULL, n != NULL, s != NULL);
+
     if ((left && !w) || (right && !e) || (top && !n) || (bottom && !s)) return false;
     if (!apply) return true;
 
@@ -393,12 +400,15 @@ void view_flush_except(struct view *view, uint32_t wid)
     struct window_capture *all = NULL;
     window_node_capture_windows(view->root, &all);
 
-    struct window_capture *list = NULL;
+    //
+    // NOTE: set frames directly instead of animating; animating every step of a live resize
+    // would lag behind the mouse. The final flush on mouse-up animates.
+    //
     for (int i = 0; i < ts_buf_len(all); ++i) {
-        if (all[i].window->id != wid) ts_buf_push(list, all[i]);
+        if (all[i].window->id != wid) {
+            window_manager_set_window_frame(all[i].window, all[i].x, all[i].y, all[i].w, all[i].h);
+        }
     }
-
-    if (list) window_manager_animate_window_list(list, ts_buf_len(list));
 }
 
 static void window_node_clear_zoom(struct window_node *node)

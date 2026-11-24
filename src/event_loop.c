@@ -1371,6 +1371,9 @@ static EVENT_HANDLER(MOUSE_DOWN)
         g_mouse_state.dblclick_time = read_os_timer();
     }
 
+    debug("%s: window %d action %d frame {%.0f,%.0f %.0fx%.0f}\n", __FUNCTION__, window->id, g_mouse_state.current_action,
+          window->frame.origin.x, window->frame.origin.y, window->frame.size.width, window->frame.size.height);
+
     if (g_mouse_state.current_action == MOUSE_MODE_RESIZE) {
         CGPoint frame_mid = { CGRectGetMidX(g_mouse_state.window_frame), CGRectGetMidY(g_mouse_state.window_frame) };
         if (point.x < frame_mid.x) g_mouse_state.direction |= HANDLE_LEFT;
@@ -1502,6 +1505,11 @@ static EVENT_HANDLER(MOUSE_UP)
         bool can_tile_resize = node && src_view->layout == VIEW_BSP && !g_mouse_state.resize_float &&
                                !mouse_double_click_pending(&g_mouse_state, g_mouse_state.window->id) &&
                                view_live_resize_node(src_view, node, g_mouse_state.window_frame, g_mouse_state.window->frame, true);
+
+        debug("%s: resize end window %d node %d layout %d resize_float %d dblclick %d -> %s\n", __FUNCTION__,
+              g_mouse_state.window->id, node != NULL, src_view->layout, g_mouse_state.resize_float,
+              mouse_double_click_pending(&g_mouse_state, g_mouse_state.window->id),
+              can_tile_resize ? "tile" : (g_mouse_state.drop_float ? "float" : "snap back"));
 
         if (can_tile_resize) {
             view_flush(src_view);
@@ -1678,6 +1686,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
         //
         uint64_t now = read_os_timer();
         float dt = ((float) now - g_mouse_state.last_moved_time) * (1000.0f / (float) read_os_freq());
+        debug("%s: live resize window %d dt %.1f\n", __FUNCTION__, g_mouse_state.window->id, dt);
         if (g_mouse_state.current_action == MOUSE_MODE_RESIZE || dt >= 33.0f) {
             if (g_mouse_state.current_action != MOUSE_MODE_RESIZE) g_mouse_state.last_moved_time = now;
 
