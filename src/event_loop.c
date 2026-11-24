@@ -1246,6 +1246,37 @@ static void mouse_snap_feedback(struct view *view, enum mouse_snap_zone zone)
     }
 }
 
+//
+// NOTE: file-cabinet stacks: a window's top edge sits on the line between two tabs, so a click
+// there easily grabs it and starts a (near-)motionless native resize. Treat a top-edge drag of a
+// stacked window as a tab click (snap back, focus it) unless it's a real drag (>12px) of the
+// back-most window, whose top edge is the top of the stack.
+//
+static bool mouse_is_stack_tab_edge_grab(struct window_node *node, CGPoint point)
+{
+    if (g_space_manager.stack_tab_height <= 0)              return false;
+    if (!node || node->window_count < 2)                    return false;
+    if (g_mouse_state.current_action != MOUSE_MODE_NONE)    return false;
+    if (!(g_mouse_state.direction & HANDLE_TOP))            return false;
+
+    bool back_most = node->window_order[node->window_count - 1] == g_mouse_state.window->id;
+    bool far = fabsf((float) (point.x - g_mouse_state.resize_origin.x)) > 12.0f ||
+               fabsf((float) (point.y - g_mouse_state.resize_origin.y)) > 12.0f;
+
+    return !(back_most && far);
+}
+
+static void mouse_focus_stacked_window(struct view *view, struct window *window)
+{
+    struct window_node *node = view ? view_find_window_node(view, window->id) : NULL;
+    if (!node || node->window_count < 2) return;
+
+    window_node_restack(view, node);
+    if (g_window_manager.focused_window_id != window->id) {
+        window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
+    }
+}
+
 static inline bool view_is_empty_bsp(struct view *view)
 {
     return view && view->layout == VIEW_BSP && view->root && !view->root->left && !view->root->right && view->root->window_count == 0;
@@ -1371,11 +1402,6 @@ static EVENT_HANDLER(MOUSE_DOWN)
         g_mouse_state.current_action = g_mouse_state.action2;
     }
 
-    if (button == kCGMouseButtonLeft && g_mouse_state.current_action == MOUSE_MODE_NONE &&
-        CGEventGetIntegerValueField(context, kCGMouseEventClickState) == 2) {
-        g_mouse_state.dblclick_wid = window->id;
-        g_mouse_state.dblclick_time = read_os_timer();
-    }
 
     if (g_mouse_state.current_action == MOUSE_MODE_NONE) {
         //
@@ -1388,6 +1414,18 @@ static EVENT_HANDLER(MOUSE_DOWN)
         if (fabsf((float) (point.x - CGRectGetMaxX(f)))     <= grab) g_mouse_state.direction |= HANDLE_RIGHT;
         if (fabsf((float) (point.y - f.origin.y))           <= grab) g_mouse_state.direction |= HANDLE_TOP;
         if (fabsf((float) (point.y - CGRectGetMaxY(f)))     <= grab) g_mouse_state.direction |= HANDLE_BOTTOM;
+    }
+
+    //
+    // NOTE: remember double-clicks for the title-bar maximize -> float behaviour, but not on a
+    // window edge: double-clicking an edge is macOS "extend this edge to the screen edge", which
+    // should just snap back.
+    //
+    if (button == kCGMouseButtonLeft && g_mouse_state.current_action == MOUSE_MODE_NONE &&
+        g_mouse_state.direction == 0 &&
+        CGEventGetIntegerValueField(context, kCGMouseEventClickState) == 2) {
+        g_mouse_state.dblclick_wid = window->id;
+        g_mouse_state.dblclick_time = read_os_timer();
     }
 
     debug("%s: window %d action %d handles 0x%x frame {%.0f,%.0f %.0fx%.0f}\n", __FUNCTION__, window->id, g_mouse_state.current_action, g_mouse_state.direction,
@@ -1461,6 +1499,7 @@ static EVENT_HANDLER(MOUSE_UP)
     //
     if (!g_mouse_state.drag_far) {
         mouse_clear_feedback();
+        mouse_focus_stacked_window(src_view, g_mouse_state.window);
         if (src_view && mouse_double_click_pending(&g_mouse_state, g_mouse_state.window->id)) {
             struct mouse_window_info click_info;
             mouse_window_info_populate(&g_mouse_state, &click_info);
@@ -1567,6 +1606,12 @@ static EVENT_HANDLER(MOUSE_UP)
         // new size instead of snapping it back.
         //
         struct window_node *node = view_find_window_node(src_view, g_mouse_state.window->id);
+
+        if (mouse_is_stack_tab_edge_grab(node, point)) {
+            mouse_focus_stacked_window(src_view, g_mouse_state.window);
+            goto err;
+        }
+
         bool can_tile_resize = node && src_view->layout == VIEW_BSP && !g_mouse_state.resize_float &&
                                !mouse_double_click_pending(&g_mouse_state, g_mouse_state.window->id) &&
                                view_live_resize_node(src_view, node, g_mouse_state.window->id, g_mouse_state.window_frame, g_mouse_state.window->frame, g_mouse_state.direction, true);
@@ -1583,6 +1628,9 @@ static EVENT_HANDLER(MOUSE_UP)
         } else {
             mouse_drop_try_adjust_bsp_grid(&g_window_manager, src_view, g_mouse_state.window, &info);
         }
+    } else {
+        // a drag that left the window where it was: on a stacked window, act like a tab click
+        mouse_focus_stacked_window(src_view, g_mouse_state.window);
     }
 
 err:
@@ -1793,7 +1841,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
             if (g_mouse_state.current_action != MOUSE_MODE_RESIZE) g_mouse_state.last_moved_time = now;
 
             struct window_node *node = view_find_window_node(src_view, g_mouse_state.window->id);
-            if (node) {
+            if (node && !mouse_is_stack_tab_edge_grab(node, point)) {
                 if (view_live_resize_node(src_view, node, g_mouse_state.window->id, g_mouse_state.window_frame, g_mouse_state.window->frame, g_mouse_state.direction, true)) {
                     view_flush_except(src_view, g_mouse_state.window->id);
                 } else {
