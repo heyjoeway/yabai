@@ -1410,9 +1410,62 @@ static void mouse_floating_drop(CGPoint point)
     mouse_drop_floating_window(&g_window_manager, dst_view, b_node, g_mouse_state.window, window, drop_action);
 }
 
+//
+// NOTE: on macOS 27, Mission Control is detected from a "type 3" space being created/destroyed.
+// That pairing can get out of sync (seen after sleep/wake on 27.3), leaving yabai convinced
+// Mission Control is open: every mouse event, and most space commands, are then ignored until
+// yabai restarts. Verify against what is actually on screen: while Mission Control is open,
+// WindowManager shows several untitled windows at layers 14..19; otherwise there are none.
+//
+static bool mission_control_overlay_is_visible(void)
+{
+    CFArrayRef window_list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, 0);
+    if (!window_list) return true; // can't tell; trust the flag
+
+    bool found = false;
+    for (CFIndex i = 0; i < CFArrayGetCount(window_list); ++i) {
+        CFDictionaryRef dictionary = CFArrayGetValueAtIndex(window_list, i);
+        if (CFDictionaryGetValue(dictionary, kCGWindowName)) continue;
+
+        CFStringRef owner = CFDictionaryGetValue(dictionary, kCGWindowOwnerName);
+        CFNumberRef layer_ref = CFDictionaryGetValue(dictionary, kCGWindowLayer);
+        if (!owner || !layer_ref) continue;
+
+        int layer = 0;
+        CFNumberGetValue(layer_ref, kCFNumberIntType, &layer);
+
+        if ((CFEqual(owner, CFSTR("WindowManager")) && layer >= 14 && layer <= 19) ||
+            (CFEqual(owner, CFSTR("Dock")) && layer == 18)) {
+            found = true;
+            break;
+        }
+    }
+
+    CFRelease(window_list);
+    return found;
+}
+
+static EVENT_HANDLER(MISSION_CONTROL_EXIT);
+
+//
+// Returns true if Mission Control really is active. If yabai's flag says it is but nothing is on
+// screen, clear the flag (running the normal exit handling) and return false.
+//
+static bool mission_control_verify_active(void)
+{
+    if (!mission_control_is_active()) return false;
+    if (!workspace_is_macos_goldengate()) return true;
+    if (mission_control_overlay_is_visible()) return true;
+
+    debug("%s: mission-control flag was stale, clearing\n", __FUNCTION__);
+    g_mission_control_sid = 0;
+    EVENT_HANDLER_MISSION_CONTROL_EXIT(NULL, 0);
+    return false;
+}
+
 static EVENT_HANDLER(MOUSE_DOWN)
 {
-    if (mission_control_is_active())                     goto out;
+    if (mission_control_verify_active())                 goto out;
     if (g_mouse_state.current_action != MOUSE_MODE_NONE) goto out;
 
     CGPoint point = CGEventGetLocation(context);
@@ -2162,6 +2215,19 @@ static EVENT_HANDLER(SYSTEM_WOKE)
 {
     debug("%s:\n", __FUNCTION__);
 
+    //
+    // NOTE: a drag or Mission Control session that was in progress when the system slept never
+    // got its matching "up"/"exit" event. Start clean.
+    //
+    mission_control_verify_active();
+    if (g_mouse_state.feedback_node) {
+        g_mouse_state.feedback_node->insert_dir = 0;
+        insert_feedback_destroy(g_mouse_state.feedback_node);
+        g_mouse_state.feedback_node = NULL;
+    }
+    g_mouse_state.window = NULL;
+    g_mouse_state.current_action = MOUSE_MODE_NONE;
+
     struct window *focused_window = window_manager_find_window(&g_window_manager, g_window_manager.focused_window_id);
     if (focused_window) {
         window_manager_set_window_opacity(&g_window_manager, focused_window, g_window_manager.active_window_opacity);
@@ -2174,6 +2240,9 @@ static EVENT_HANDLER(SYSTEM_WOKE)
 static EVENT_HANDLER(DAEMON_MESSAGE)
 {
     TIME_FUNCTION;
+
+    // space commands refuse to run while Mission Control is active; don't let a stale flag block them
+    mission_control_verify_active();
 
     FILE *rsp         = NULL;
     int bytes_read    = 0;
