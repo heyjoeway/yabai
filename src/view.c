@@ -437,20 +437,36 @@ static void window_node_clear_zoom(struct window_node *node)
 // recently used window is full height at the back; the most recent is the shortest, in front,
 // so every older window's title bar shows above it like a tab.
 //
+static inline bool window_id_is_ordered_in(uint32_t wid)
+{
+    uint8_t ordered_in = 0;
+    SLSWindowIsOrderedIn(g_connection, wid, &ordered_in);
+    return ordered_in;
+}
+
 int window_node_stack_inset(struct window_node *node, uint32_t wid, int height)
 {
     int tab = g_space_manager.stack_tab_height;
-    int n = node->window_count;
-    if (tab <= 0 || n < 2) return 0;
+    if (tab <= 0 || node->window_count < 2) return 0;
+
+    //
+    // NOTE: only windows that are on screen get a tab. Apps that "close" to the menu bar
+    // (Discord, ...) just order their window out; it stays in the stack but takes no tab.
+    //
+    int n = 0, rank = -1;
+    for (int r = 0; r < node->window_count; ++r) {
+        uint32_t id = node->window_order[r];
+        if (!window_id_is_ordered_in(id)) continue;
+        if (id == wid) rank = n;
+        ++n;
+    }
+
+    if (rank < 0 || n < 2) return 0;
 
     // keep the front window at least half the height of the stack
     if (tab * (n - 1) > height / 2) tab = (height / 2) / (n - 1);
 
-    for (int r = 0; r < n; ++r) {
-        if (node->window_order[r] == wid) return (n - 1 - r) * tab;
-    }
-
-    return 0;
+    return (n - 1 - rank) * tab;
 }
 
 struct area window_node_window_area(struct window_node *node, uint32_t wid)
@@ -523,8 +539,18 @@ void window_node_restack(struct view *view, struct window_node *node)
         }
     }
 
-    for (int i = node->window_count - 2; i >= 0; --i) {
-        scripting_addition_order_window(node->window_order[i], 1, node->window_order[i+1]);
+    //
+    // NOTE: order only windows that are on screen. Ordering a window the app has hidden (ordered
+    // out) puts it back on screen as an unresponsive ghost.
+    //
+    uint32_t visible[NODE_MAX_WINDOW_COUNT];
+    int visible_count = 0;
+    for (int i = 0; i < node->window_count; ++i) {
+        if (window_id_is_ordered_in(node->window_order[i])) visible[visible_count++] = node->window_order[i];
+    }
+
+    for (int i = visible_count - 2; i >= 0; --i) {
+        scripting_addition_order_window(visible[i], 1, visible[i+1]);
     }
 }
 

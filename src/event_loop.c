@@ -953,6 +953,25 @@ static EVENT_HANDLER(SLS_WINDOW_ORDERED)
     debug("%s: %d\n", __FUNCTION__, wid);
     struct window_node *node = table_find(&g_window_manager.insert_feedback, &wid);
     if (node) SLSOrderWindow(g_connection, node->feedback_window.id, 1, node->window_order[0]);
+
+    //
+    // NOTE: file-cabinet stacks: when a stacked window is hidden (ordered out, e.g. "closed" to
+    // the menu bar) or shown again, re-flow its stack. Only on an actual change of on-screen
+    // state: re-flowing reorders windows, which also triggers this event.
+    //
+    if (g_space_manager.stack_tab_height <= 0) return;
+
+    struct window *window = window_manager_find_window(&g_window_manager, wid);
+    if (!window) return;
+
+    uint8_t ordered_in = 0;
+    SLSWindowIsOrderedIn(g_connection, wid, &ordered_in);
+    if (window->stack_ordered_out == !ordered_in) return;
+    window->stack_ordered_out = !ordered_in;
+
+    struct view *view = window_manager_find_managed_window(&g_window_manager, window);
+    struct window_node *stack = view ? view_find_window_node(view, wid) : NULL;
+    if (stack && stack->window_count > 1) window_node_restack(view, stack);
 }
 
 static EVENT_HANDLER(SLS_WINDOW_DESTROYED)

@@ -103,6 +103,7 @@ struct window
     float opacity;
     int layer;
     char *scratchpad;
+    bool stack_ordered_out;
 };
 
 enum window_flag
