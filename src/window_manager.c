@@ -2125,6 +2125,64 @@ void window_manager_send_window_to_space(struct space_manager *sm, struct window
     }
 }
 
+//
+// NOTE: "large windows stack, small ones float". Every floating window that covers at least
+// `fraction` of its display's usable area is tiled into a single stack on its *own* space (the
+// space's root node); everything else is left floating where it is. Used at startup, right
+// after the rules have floated everything. Returns the number of windows stacked.
+//
+int window_manager_stack_large_floating_windows(struct space_manager *sm, struct window_manager *wm, float fraction)
+{
+    int count = 0;
+
+    table_for (struct window *window, wm->window, {
+        if (!window->is_root || !window_check_flag(window, WINDOW_FLOAT)) continue;
+        if (!mouse_window_can_tile_from_float(window))                     continue;
+
+        uint32_t did = window_display_id(window->id);
+        uint64_t sid = window_space(window->id);
+        if (!did || !sid) continue;
+
+        struct view *view = space_manager_find_view(sm, sid);
+        if (!view || view->layout != VIEW_BSP) continue;
+
+        CGRect bounds = display_bounds_constrained(did, false);
+        float area = (float) (window->frame.size.width * window->frame.size.height);
+        if (area < fraction * (float) (bounds.size.width * bounds.size.height)) continue;
+
+        struct window_node *root = view->root;
+        bool is_leaf = !root->left && !root->right;
+
+        //
+        // NOTE: if the space already has a split layout, stack onto its first leaf instead.
+        //
+        struct window_node *target = is_leaf ? root : window_node_find_first_leaf(root);
+        if (target->window_count + 1 >= NODE_MAX_WINDOW_COUNT) continue;
+
+        window_clear_flag(window, WINDOW_FLOAT);
+        window_manager_adjust_layer(window, LAYER_BELOW);
+
+        if (target->window_count == 0) {
+            view_add_window_node(view, window);
+        } else {
+            view_stack_window_node(target, window);
+        }
+
+        window_manager_add_managed_window(wm, window, view);
+        view_set_flag(view, VIEW_IS_DIRTY);
+        ++count;
+    })
+
+    table_for (struct view *view, sm->view, {
+        if (view_check_flag(view, VIEW_IS_DIRTY)) {
+            view_update(view);
+            view_flush(view);
+        }
+    })
+
+    return count;
+}
+
 enum window_op_error window_manager_apply_grid(struct space_manager *sm, struct window_manager *wm, struct window *window, unsigned r, unsigned c, unsigned x, unsigned y, unsigned w, unsigned h)
 {
     TIME_FUNCTION;

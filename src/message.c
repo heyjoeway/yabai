@@ -53,6 +53,7 @@ extern bool g_verbose;
 #define COMMAND_CONFIG_MOUSE_DROP_FLOAT      "mouse_drop_float"
 #define COMMAND_CONFIG_STACK_TAB_HEIGHT      "stack_tab_height"
 #define COMMAND_CONFIG_STACK_POP_GRID        "stack_pop_grid"
+#define COMMAND_CONFIG_STACK_LARGE_FLOATING  "stack_large_floating"
 #define COMMAND_CONFIG_EXTERNAL_BAR          "external_bar"
 #define COMMAND_CONFIG_SKIP_SPACE_ANIMATION  "skip_window_focus_animation"
 
@@ -1656,6 +1657,22 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 g_mouse_state.action2 = MOUSE_MODE_RESIZE;
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_STACK_LARGE_FLOATING)) {
+            //
+            // NOTE: one-shot action: tile every floating window covering at least this fraction
+            // of its screen into a single stack on its own space. Prints how many were stacked.
+            //
+            struct token_value value = token_to_value(get_token(&message));
+            if (value.type == TOKEN_TYPE_FLOAT || value.type == TOKEN_TYPE_INT) {
+                float fraction = value.type == TOKEN_TYPE_FLOAT ? value.float_value : (float) value.int_value;
+                if (fraction > 0.0f && fraction <= 1.0f) {
+                    fprintf(rsp, "%d\n", window_manager_stack_large_floating_windows(&g_space_manager, &g_window_manager, fraction));
+                } else {
+                    daemon_fail(rsp, "value for '%.*s' must be between 0 and 1\n", command.length, command.text);
+                }
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
             }
         } else if (token_equals(command, COMMAND_CONFIG_STACK_POP_GRID)) {
             struct token value = get_token(&message);
