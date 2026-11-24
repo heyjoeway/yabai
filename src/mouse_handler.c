@@ -163,7 +163,9 @@ void mouse_drop_action_stack(struct window_manager *wm, struct view *src_view, s
         window_manager_adjust_layer(src_window, LAYER_BELOW);
         scripting_addition_order_window(src_window->id, 1, dst_node->window_order[1]);
 
-        if (dst_node->zoom) {
+        if (g_space_manager.stack_tab_height > 0) {
+            window_node_restack(dst_view, dst_node);
+        } else if (dst_node->zoom) {
             window_manager_animate_window((struct window_capture) { src_window, dst_node->zoom->area.x, dst_node->zoom->area.y, dst_node->zoom->area.w, dst_node->zoom->area.h });
         } else {
             window_manager_animate_window((struct window_capture) { src_window, dst_node->area.x, dst_node->area.y, dst_node->area.w, dst_node->area.h });
@@ -269,8 +271,12 @@ void mouse_drop_floating_window(struct window_manager *wm, struct view *dst_view
         window_manager_adjust_layer(src_window, LAYER_BELOW);
         scripting_addition_order_window(src_window->id, 1, dst_node->window_order[1]);
 
-        struct area area = dst_node->zoom ? dst_node->zoom->area : dst_node->area;
-        window_manager_animate_window((struct window_capture) { src_window, area.x, area.y, area.w, area.h });
+        if (g_space_manager.stack_tab_height > 0) {
+            window_node_restack(dst_view, dst_node);
+        } else {
+            struct area area = dst_node->zoom ? dst_node->zoom->area : dst_node->area;
+            window_manager_animate_window((struct window_capture) { src_window, area.x, area.y, area.w, area.h });
+        }
         return;
     }
 

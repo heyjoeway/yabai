@@ -273,6 +273,15 @@ void space_manager_set_layout_for_all_spaces(struct space_manager *sm, enum view
     })
 }
 
+void space_manager_set_stack_tab_height(struct space_manager *sm, int height)
+{
+    sm->stack_tab_height = height > 0 ? height : 0;
+    table_for (struct view *view, sm->view, {
+        view_update(view);
+        view_flush(view);
+    })
+}
+
 void space_manager_set_window_gap_for_all_spaces(struct space_manager *sm, int window_gap)
 {
     sm->window_gap = window_gap;

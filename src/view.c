@@ -353,7 +353,7 @@ static void window_node_destroy(struct window_node *node)
 //
 struct window_node *window_node_fence(struct window_node *node, int dir);
 
-bool view_live_resize_node(struct view *view, struct window_node *node, CGRect start, CGRect now, uint8_t handles, bool apply)
+bool view_live_resize_node(struct view *view, struct window_node *node, uint32_t wid, CGRect start, CGRect now, uint8_t handles, bool apply)
 {
     //
     // NOTE: only follow the edges the user actually grabbed (handles). Apps that snap their size
@@ -387,7 +387,9 @@ bool view_live_resize_node(struct view *view, struct window_node *node, CGRect s
     if (e) e->ratio = clampf_range((float) (CGRectGetMaxX(now)        - e->area.x) / (float) (e->area.w - gap), 0.1f, 0.9f);
     if (w) w->ratio = clampf_range((float) (now.origin.x - gap        - w->area.x) / (float) (w->area.w - gap), 0.1f, 0.9f);
     if (s) s->ratio = clampf_range((float) (CGRectGetMaxY(now)        - s->area.y) / (float) (s->area.h - gap), 0.1f, 0.9f);
-    if (n) n->ratio = clampf_range((float) (now.origin.y - gap        - n->area.y) / (float) (n->area.h - gap), 0.1f, 0.9f);
+    // a stacked window's top sits lower by its tab inset; the split line is above that
+    float inset = (float) window_node_stack_inset(node, wid, node->area.h);
+    if (n) n->ratio = clampf_range((float) (now.origin.y - inset - gap - n->area.y) / (float) (n->area.h - gap), 0.1f, 0.9f);
 
     view_update(view);
     return true;
@@ -428,13 +430,44 @@ static void window_node_clear_zoom(struct window_node *node)
     }
 }
 
+//
+// NOTE: "file cabinet" stacks. Within a stack, every window shares the bottom edge, but its top
+// is pushed down one tab height for each window that was used less recently than it. The least
+// recently used window is full height at the back; the most recent is the shortest, in front,
+// so every older window's title bar shows above it like a tab.
+//
+int window_node_stack_inset(struct window_node *node, uint32_t wid, int height)
+{
+    int tab = g_space_manager.stack_tab_height;
+    int n = node->window_count;
+    if (tab <= 0 || n < 2) return 0;
+
+    // keep the front window at least half the height of the stack
+    if (tab * (n - 1) > height / 2) tab = (height / 2) / (n - 1);
+
+    for (int r = 0; r < n; ++r) {
+        if (node->window_order[r] == wid) return (n - 1 - r) * tab;
+    }
+
+    return 0;
+}
+
+struct area window_node_window_area(struct window_node *node, uint32_t wid)
+{
+    struct area area = node->zoom ? node->zoom->area : node->area;
+    int inset = window_node_stack_inset(node, wid, area.h);
+    area.y += inset;
+    area.h -= inset;
+    return area;
+}
+
 void window_node_capture_windows(struct window_node *node, struct window_capture **window_list)
 {
     if (window_node_is_leaf(node)) {
         for (int i = 0; i < node->window_count; ++i) {
             struct window *window = window_manager_find_window(&g_window_manager, node->window_list[i]);
             if (window) {
-                struct area area = node->zoom ? node->zoom->area : node->area;
+                struct area area = window_node_window_area(node, window->id);
                 ts_buf_push(*window_list, ((struct window_capture) { .window = window, .x = area.x, .y = area.y, .w = area.w, .h = area.h }));
             }
         }
@@ -449,6 +482,38 @@ void window_node_flush(struct window_node *node)
     struct window_capture *window_list = NULL;
     window_node_capture_windows(node, &window_list);
     if (window_list) window_manager_animate_window_list(window_list, ts_buf_len(window_list));
+}
+
+//
+// NOTE: re-flow a file-cabinet stack after its recency order changed: move only the windows whose
+// frame is off, then order them front-to-back by recency (needs the scripting addition).
+//
+void window_node_restack(struct view *view, struct window_node *node)
+{
+    if (!node || node->window_count < 1) return;
+
+    if (!space_is_visible(view->sid)) {
+        view_set_flag(view, VIEW_IS_DIRTY);
+        return;
+    }
+
+    struct window_capture *all = NULL;
+    window_node_capture_windows(node, &all);
+
+    struct window_capture *changed = NULL;
+    for (int i = 0; i < ts_buf_len(all); ++i) {
+        CGRect f = all[i].window->frame;
+        if (AX_DIFF(f.origin.x, all[i].x) || AX_DIFF(f.origin.y, all[i].y) ||
+            AX_DIFF(f.size.width, all[i].w) || AX_DIFF(f.size.height, all[i].h)) {
+            ts_buf_push(changed, all[i]);
+        }
+    }
+
+    if (changed) window_manager_animate_window_list(changed, ts_buf_len(changed));
+
+    for (int i = node->window_count - 2; i >= 0; --i) {
+        scripting_addition_order_window(node->window_order[i], 1, node->window_order[i+1]);
+    }
 }
 
 bool window_node_contains_window(struct window_node *node, uint32_t window_id)
@@ -719,6 +784,8 @@ struct window_node *view_remove_window_node(struct view *view, struct window *wi
         if (view->insertion_point == window->id) {
             view->insertion_point = node->window_order[0];
         }
+
+        if (g_space_manager.stack_tab_height > 0) window_node_restack(view, node);
 
         return NULL;
     }

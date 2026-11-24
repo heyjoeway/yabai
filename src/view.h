@@ -241,7 +241,10 @@ struct window_node *view_add_window_node(struct view *view, struct window *windo
 struct window_node *view_remove_window_node(struct view *view, struct window *window);
 struct window_node *view_add_window_node_at_root_side(struct view *view, struct window *window, enum window_node_child child);
 struct window_node *window_node_fence(struct window_node *node, int dir);
-bool view_live_resize_node(struct view *view, struct window_node *node, CGRect start, CGRect now, uint8_t handles, bool apply);
+int window_node_stack_inset(struct window_node *node, uint32_t wid, int height);
+struct area window_node_window_area(struct window_node *node, uint32_t wid);
+void window_node_restack(struct view *view, struct window_node *node);
+bool view_live_resize_node(struct view *view, struct window_node *node, uint32_t wid, CGRect start, CGRect now, uint8_t handles, bool apply);
 void view_flush_except(struct view *view, uint32_t wid);
 uint32_t *view_find_window_list(struct view *view, int *window_count);
 

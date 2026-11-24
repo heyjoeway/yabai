@@ -27,6 +27,7 @@ struct space_manager
     uint32_t auto_balance;
     struct space_label *labels;
     bool skip_window_focus_animation;
+    int stack_tab_height;
 };
 
 enum space_op_error
@@ -77,6 +78,7 @@ bool space_manager_toggle_gap_for_space(struct space_manager *sm, uint64_t sid);
 void space_manager_toggle_mission_control(uint64_t sid);
 void space_manager_toggle_show_desktop(uint64_t sid);
 void space_manager_set_layout_for_all_spaces(struct space_manager *sm, enum view_type layout);
+void space_manager_set_stack_tab_height(struct space_manager *sm, int height);
 void space_manager_set_window_gap_for_all_spaces(struct space_manager *sm, int window_gap);
 void space_manager_set_top_padding_for_all_spaces(struct space_manager *sm, int top_padding);
 void space_manager_set_bottom_padding_for_all_spaces(struct space_manager *sm, int bottom_padding);

@@ -51,6 +51,7 @@ extern bool g_verbose;
 #define COMMAND_CONFIG_MOUSE_ACTION2         "mouse_action2"
 #define COMMAND_CONFIG_MOUSE_DROP_ACTION     "mouse_drop_action"
 #define COMMAND_CONFIG_MOUSE_DROP_FLOAT      "mouse_drop_float"
+#define COMMAND_CONFIG_STACK_TAB_HEIGHT      "stack_tab_height"
 #define COMMAND_CONFIG_EXTERNAL_BAR          "external_bar"
 #define COMMAND_CONFIG_SKIP_SPACE_ANIMATION  "skip_window_focus_animation"
 
@@ -1654,6 +1655,15 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 g_mouse_state.action2 = MOUSE_MODE_RESIZE;
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_STACK_TAB_HEIGHT)) {
+            struct token_value value = token_to_value(get_token(&message));
+            if (value.type == TOKEN_TYPE_INVALID) {
+                fprintf(rsp, "%d\n", g_space_manager.stack_tab_height);
+            } else if (value.type == TOKEN_TYPE_INT) {
+                space_manager_set_stack_tab_height(&g_space_manager, value.int_value);
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
             }
         } else if (token_equals(command, COMMAND_CONFIG_MOUSE_DROP_FLOAT)) {
             struct token value = get_token(&message);

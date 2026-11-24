@@ -69,6 +69,8 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
 
         break;
     }
+
+    if (g_space_manager.stack_tab_height > 0) window_node_restack(view, node);
 }
 
 #pragma clang diagnostic push
@@ -707,11 +709,9 @@ static EVENT_HANDLER(WINDOW_MOVED)
             struct view *view = window_manager_find_managed_window(&g_window_manager, window);
             if (view) {
                 struct window_node *node = view_find_window_node(view, window->id);
-                if (node && (AX_DIFF(node->area.x, new_origin.x) ||
-                             AX_DIFF(node->area.y, new_origin.y))
-                         &&
-                   (!node->zoom || AX_DIFF(node->zoom->area.x, new_origin.x) ||
-                                   AX_DIFF(node->zoom->area.y, new_origin.y))) {
+                struct area wa = node ? window_node_window_area(node, window->id) : (struct area) {0};
+                if (node && (AX_DIFF(wa.x, new_origin.x) ||
+                             AX_DIFF(wa.y, new_origin.y))) {
                     if (space_is_visible(view->sid)) {
                         window_node_flush(node);
                     } else {
@@ -807,15 +807,11 @@ static EVENT_HANDLER(WINDOW_RESIZED)
 
                 if (view) {
                     struct window_node *node = view_find_window_node(view, window->id);
-                    if (node && (AX_DIFF(node->area.x, new_frame.origin.x)   ||
-                                 AX_DIFF(node->area.y, new_frame.origin.y)   ||
-                                 AX_DIFF(node->area.w, new_frame.size.width) ||
-                                 AX_DIFF(node->area.h, new_frame.size.height))
-                             &&
-                       (!node->zoom || AX_DIFF(node->zoom->area.x, new_frame.origin.x)   ||
-                                       AX_DIFF(node->zoom->area.y, new_frame.origin.y)   ||
-                                       AX_DIFF(node->zoom->area.w, new_frame.size.width) ||
-                                       AX_DIFF(node->zoom->area.h, new_frame.size.height))) {
+                    struct area wa = node ? window_node_window_area(node, window->id) : (struct area) {0};
+                    if (node && (AX_DIFF(wa.x, new_frame.origin.x)   ||
+                                 AX_DIFF(wa.y, new_frame.origin.y)   ||
+                                 AX_DIFF(wa.w, new_frame.size.width) ||
+                                 AX_DIFF(wa.h, new_frame.size.height))) {
                         //
                         // NOTE: a tiled window resized (by something other than yabai) right after
                         // a double-click, i.e. macOS title-bar maximize/zoom, floats at its new
@@ -1554,7 +1550,7 @@ static EVENT_HANDLER(MOUSE_UP)
         struct window_node *node = view_find_window_node(src_view, g_mouse_state.window->id);
         bool can_tile_resize = node && src_view->layout == VIEW_BSP && !g_mouse_state.resize_float &&
                                !mouse_double_click_pending(&g_mouse_state, g_mouse_state.window->id) &&
-                               view_live_resize_node(src_view, node, g_mouse_state.window_frame, g_mouse_state.window->frame, g_mouse_state.direction, true);
+                               view_live_resize_node(src_view, node, g_mouse_state.window->id, g_mouse_state.window_frame, g_mouse_state.window->frame, g_mouse_state.direction, true);
 
         debug("%s: resize end window %d node %d layout %d resize_float %d dblclick %d -> %s\n", __FUNCTION__,
               g_mouse_state.window->id, node != NULL, src_view->layout, g_mouse_state.resize_float,
@@ -1773,7 +1769,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
 
             struct window_node *node = view_find_window_node(src_view, g_mouse_state.window->id);
             if (node) {
-                if (view_live_resize_node(src_view, node, g_mouse_state.window_frame, g_mouse_state.window->frame, g_mouse_state.direction, true)) {
+                if (view_live_resize_node(src_view, node, g_mouse_state.window->id, g_mouse_state.window_frame, g_mouse_state.window->frame, g_mouse_state.direction, true)) {
                     view_flush_except(src_view, g_mouse_state.window->id);
                 } else {
                     g_mouse_state.resize_float = true;
