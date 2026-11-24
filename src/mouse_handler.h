@@ -88,6 +88,7 @@ struct mouse_state
     bool shake_floated;
     bool resize_float;
     bool move_dragged;
+    bool drag_far;
     bool resize_center;
     CGPoint resize_origin;
     uint32_t dblclick_wid;

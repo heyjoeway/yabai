@@ -1358,6 +1358,7 @@ static EVENT_HANDLER(MOUSE_DOWN)
     g_mouse_state.shake_floated = false;
     g_mouse_state.resize_float = false;
     g_mouse_state.move_dragged = false;
+    g_mouse_state.drag_far = false;
     g_mouse_state.resize_center = false;
     g_mouse_state.resize_origin = point;
 
@@ -1451,6 +1452,24 @@ static EVENT_HANDLER(MOUSE_UP)
     debug("%s: %.2f, %.2f\n", __FUNCTION__, point.x, point.y);
 
     struct view *src_view = window_manager_find_managed_window(&g_window_manager, g_mouse_state.window);
+
+    //
+    // NOTE: a click (the cursor never went more than a few px from mouse-down) is not a move or
+    // resize, even if the window's frame changed meanwhile (e.g. a stack re-flowed on focus).
+    // The one exception is a title-bar double-click maximize that happened while the button was
+    // down: float the window at its new size.
+    //
+    if (!g_mouse_state.drag_far) {
+        mouse_clear_feedback();
+        if (src_view && mouse_double_click_pending(&g_mouse_state, g_mouse_state.window->id)) {
+            struct mouse_window_info click_info;
+            mouse_window_info_populate(&g_mouse_state, &click_info);
+            if (click_info.changed_size) {
+                window_manager_make_window_floating(&g_space_manager, &g_window_manager, g_mouse_state.window, true, false);
+            }
+        }
+        goto err;
+    }
 
     if (mouse_snap_candidate(src_view)) {
         struct view *snap_view = NULL;
@@ -1589,6 +1608,12 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
 
     CGPoint point = CGEventGetLocation(context);
     debug("%s: %.2f, %.2f\n", __FUNCTION__, point.x, point.y);
+
+    if (!g_mouse_state.drag_far &&
+        (fabsf((float) (point.x - g_mouse_state.resize_origin.x)) > 3.0f ||
+         fabsf((float) (point.y - g_mouse_state.resize_origin.y)) > 3.0f)) {
+        g_mouse_state.drag_far = true;
+    }
 
     if (g_mouse_state.current_action == MOUSE_MODE_MOVE) {
         CGPoint new_point = { g_mouse_state.window_frame.origin.x + (point.x - g_mouse_state.down_location.x),

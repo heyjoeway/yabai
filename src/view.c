@@ -2,6 +2,7 @@ extern int g_connection;
 extern struct display_manager g_display_manager;
 extern struct space_manager g_space_manager;
 extern struct window_manager g_window_manager;
+extern struct mouse_state g_mouse_state;
 
 #define INSERT_FEEDBACK_WIDTH 2
 #define INSERT_FEEDBACK_RADIUS 9
@@ -510,6 +511,17 @@ void window_node_restack(struct view *view, struct window_node *node)
     }
 
     if (changed) window_manager_animate_window_list(changed, ts_buf_len(changed));
+
+    //
+    // NOTE: if the window under the mouse is being re-flowed (e.g. its tab was just clicked and
+    // focus changed while the button is still down), rebase the drag's starting frame so this
+    // move isn't mistaken for the user moving or resizing it.
+    //
+    for (int i = 0; i < ts_buf_len(all); ++i) {
+        if (all[i].window == g_mouse_state.window) {
+            g_mouse_state.window_frame = CGRectMake(all[i].x, all[i].y, all[i].w, all[i].h);
+        }
+    }
 
     for (int i = node->window_count - 2; i >= 0; --i) {
         scripting_addition_order_window(node->window_order[i], 1, node->window_order[i+1]);
