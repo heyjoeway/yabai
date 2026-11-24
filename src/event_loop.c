@@ -1621,13 +1621,17 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
 
         if (g_mouse_state.resize_center) {
             //
-            // NOTE: resize from the center: every grabbed edge moves together, by how much
-            // farther from (or closer to) the window's center the cursor is than at mouse-down.
+            // NOTE: resize from the center: every grabbed edge moves together. The side of the
+            // center the cursor started on is "outward": moving that way grows the window, moving
+            // the other way (toward and past where the center was) keeps shrinking it.
             //
             CGRect s = g_mouse_state.window_frame;
             float cx = CGRectGetMidX(s), cy = CGRectGetMidY(s);
-            float gx = fabsf((float) (point.x - cx)) - fabsf((float) (g_mouse_state.resize_origin.x - cx));
-            float gy = fabsf((float) (point.y - cy)) - fabsf((float) (g_mouse_state.resize_origin.y - cy));
+            CGPoint o = g_mouse_state.resize_origin;
+            float sx = o.x >= cx ? 1.0f : -1.0f;
+            float sy = o.y >= cy ? 1.0f : -1.0f;
+            float gx = (float) (point.x - o.x) * sx;
+            float gy = (float) (point.y - o.y) * sy;
             gx = fmaxf(gx, (100.0f - (float) s.size.width)  / 2.0f);
             gy = fmaxf(gy, (100.0f - (float) s.size.height) / 2.0f);
 
