@@ -626,6 +626,7 @@ void window_manager_animate_window_list_async(struct window_capture *window_list
         context->animation_list[i].h      = window_list[i].h;
         context->animation_list[i].cid    = context->animation_connection;
         context->animation_list[i].skip   = false;
+        context->animation_list[i].start_time = read_os_timer();
         memset(&context->animation_list[i].proxy, 0, sizeof(struct window_proxy));
 
         struct window_animation *existing_animation = table_find(&g_window_manager.window_animations_table, &context->animation_list[i].wid);
@@ -700,6 +701,15 @@ void window_manager_animate_window_list_async(struct window_capture *window_list
     CVDisplayLinkCreateWithActiveCGDisplays(&link);
     CVDisplayLinkSetOutputCallback(link, window_manager_animate_window_list_thread_proc, context);
     CVDisplayLinkStart(link);
+
+    //
+    // NOTE: watchdog: if the display link stalls (sleep, display reconfiguration), finish this
+    // animation ourselves shortly after it should have ended. See window_manager_abort_stale_animations.
+    //
+    float watchdog = context->animation_duration + 2.0f;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (watchdog * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        event_loop_post(&g_event_loop, ANIMATION_CHECK, NULL, 0);
+    });
 }
 
 //
@@ -838,6 +848,51 @@ void window_manager_live_resize_update(struct window_capture *window_list, int w
     }
     SLSTransactionCommit(transaction, 0);
     CFRelease(transaction);
+}
+
+//
+// NOTE: an animation is driven by a CVDisplayLink. If the system sleeps mid-animation (or one
+// starts while the displays are reconfiguring on wake), the link can stop firing for good: the
+// snapshot proxies then stay on screen and the real windows stay invisible behind them, so the
+// windows look frozen until another animation takes the proxies over. Finish such animations
+// ourselves: swap the real windows back in and remove the proxies. (Real frames were already set
+// when the animation started.) Live-resize proxies (start_time 0) are not touched.
+//
+int window_manager_abort_stale_animations(float older_than_seconds)
+{
+    uint64_t now = read_os_timer();
+    uint64_t limit = (uint64_t) (older_than_seconds * (float) read_os_freq());
+
+    pthread_mutex_lock(&g_window_manager.window_animations_lock);
+
+    int count = 0;
+    struct window_animation **stale = ts_alloc_list(struct window_animation *, g_window_manager.window_animations_table.count + 1);
+    table_for (struct window_animation *animation, g_window_manager.window_animations_table, {
+        if (!animation->start_time) continue;
+        if (__atomic_load_n(&animation->skip, __ATOMIC_RELAXED)) continue;
+        if (now - animation->start_time < limit) continue;
+        stale[count++] = animation;
+    })
+
+    if (count) {
+        struct window_animation *swap = ts_alloc_list(struct window_animation, count);
+        for (int i = 0; i < count; ++i) {
+            swap[i] = *stale[i];
+            swap[i].skip = false;
+            __atomic_store_n(&stale[i]->skip, true, __ATOMIC_RELEASE);
+        }
+
+        window_manager_notify_jankyborders(swap, count, 1326, false, false);
+        scripting_addition_swap_window_proxy_out(swap, count);
+
+        for (int i = 0; i < count; ++i) {
+            table_remove(&g_window_manager.window_animations_table, &stale[i]->wid);
+            window_manager_destroy_window_proxy(stale[i]->cid, &stale[i]->proxy);
+        }
+    }
+
+    pthread_mutex_unlock(&g_window_manager.window_animations_lock);
+    return count;
 }
 
 void window_manager_live_resize_end(void)

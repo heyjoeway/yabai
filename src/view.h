@@ -73,6 +73,7 @@ struct window_animation
     int cid;
     struct window_proxy proxy;
     volatile bool skip;
+    uint64_t start_time;
 };
 
 struct window_animation_context

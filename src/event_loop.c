@@ -2398,6 +2398,12 @@ static EVENT_HANDLER(STACK_REFLOW)
     if (node && node->window_count > 1) window_node_restack(view, node);
 }
 
+static EVENT_HANDLER(ANIMATION_CHECK)
+{
+    int count = window_manager_abort_stale_animations(g_window_manager.window_animation_duration + 1.0f);
+    debug("%s: finished %d stale animation(s)\n", __FUNCTION__, count);
+}
+
 static EVENT_HANDLER(SYSTEM_WOKE)
 {
     debug("%s:\n", __FUNCTION__);
@@ -2415,6 +2421,16 @@ static EVENT_HANDLER(SYSTEM_WOKE)
     window_manager_live_resize_end();
     g_mouse_state.window = NULL;
     g_mouse_state.current_action = MOUSE_MODE_NONE;
+
+    //
+    // NOTE: animations interrupted by sleep, or started while displays come back, can stall.
+    //
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1.0f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        event_loop_post(&g_event_loop, ANIMATION_CHECK, NULL, 0);
+    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3.0f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        event_loop_post(&g_event_loop, ANIMATION_CHECK, NULL, 0);
+    });
 
     struct window *focused_window = window_manager_find_window(&g_window_manager, g_window_manager.focused_window_id);
     if (focused_window) {

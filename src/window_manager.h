@@ -124,6 +124,7 @@ bool window_manager_live_resize_is_active(void);
 bool window_manager_live_resize_begin(struct window_capture *window_list, int window_count);
 void window_manager_live_resize_update(struct window_capture *window_list, int window_count);
 void window_manager_live_resize_end(void);
+int window_manager_abort_stale_animations(float older_than_seconds);
 void window_manager_animate_window_list(struct window_capture *window_list, int window_count);
 void window_manager_set_window_frame(struct window *window, float x, float y, float width, float height);
 int window_manager_find_rank_of_window_in_list(uint32_t wid, uint32_t *window_list, int window_count);
