@@ -1254,20 +1254,17 @@ static bool mouse_snap_candidate(struct view *src_view)
     return info.changed_position && !info.changed_size;
 }
 
-//
-// NOTE: aero-snap maximize (top edge) floats the window; with mouse_drop_float off a tiled
-// window never floats from a plain drag, so it gets no top zone.
-//
-static enum mouse_snap_zone mouse_snap_zone_for(struct view *src_view, CGPoint point, struct view **snap_view, uint32_t *snap_did)
-{
-    enum mouse_snap_zone zone = mouse_determine_snap_zone(point, snap_view, snap_did);
-    if (zone == MOUSE_SNAP_TOP && src_view && !g_mouse_state.drop_float) return MOUSE_SNAP_NONE;
-    return zone;
-}
-
 static void mouse_snap_feedback(struct view *view, enum mouse_snap_zone zone)
 {
     struct window_node *root = view->root;
+
+    //
+    // NOTE: the top zone previews the stack the window will join.
+    //
+    if (zone == MOUSE_SNAP_TOP) {
+        struct window_node *target = mouse_largest_stack(view, g_mouse_state.window->id);
+        if (target) root = target;
+    }
 
     //
     // NOTE: the feedback overlay is anchored to a window, so an empty space shows no preview.
@@ -1722,7 +1719,7 @@ static EVENT_HANDLER(MOUSE_UP)
     if (mouse_snap_candidate(src_view)) {
         struct view *snap_view = NULL;
         uint32_t snap_did = 0;
-        enum mouse_snap_zone zone = mouse_snap_zone_for(src_view, point, &snap_view, &snap_did);
+        enum mouse_snap_zone zone = mouse_determine_snap_zone(point, &snap_view, &snap_did);
         if (zone != MOUSE_SNAP_NONE) {
             mouse_clear_feedback();
             mouse_drop_snap(&g_space_manager, &g_window_manager, src_view, g_mouse_state.window, snap_view, snap_did, zone);
@@ -2027,7 +2024,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
     if (mouse_snap_candidate(src_view)) {
         struct view *snap_view = NULL;
         uint32_t snap_did = 0;
-        enum mouse_snap_zone zone = mouse_snap_zone_for(src_view, point, &snap_view, &snap_did);
+        enum mouse_snap_zone zone = mouse_determine_snap_zone(point, &snap_view, &snap_did);
         if (zone != MOUSE_SNAP_NONE) {
             mouse_snap_feedback(snap_view, zone);
             g_mouse_state.snap_zone = zone;

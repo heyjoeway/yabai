@@ -355,17 +355,73 @@ enum mouse_snap_zone mouse_determine_snap_zone(CGPoint point, struct view **dst_
     return zone;
 }
 
+//
+// NOTE: the leaf with the most screen area (ties: more windows) that can take another window,
+// ignoring a leaf that holds only exclude_wid (the window being dragged).
+//
+struct window_node *mouse_largest_stack(struct view *view, uint32_t exclude_wid)
+{
+    struct window_node *best = NULL;
+    for (struct window_node *node = window_node_find_first_leaf(view->root); node; node = window_node_find_next_leaf(node)) {
+        if (node->window_count == 0 || node->window_count+1 >= NODE_MAX_WINDOW_COUNT) continue;
+        if (node->window_count == 1 && node->window_list[0] == exclude_wid)          continue;
+        float node_area = node->area.w * node->area.h;
+        float best_area = best ? best->area.w * best->area.h : 0.0f;
+        if (!best || node_area > best_area || (node_area == best_area && node->window_count > best->window_count)) best = node;
+    }
+    return best;
+}
+
 void mouse_drop_snap(struct space_manager *sm, struct window_manager *wm, struct view *src_view, struct window *window, struct view *dst_view, uint32_t did, enum mouse_snap_zone zone)
 {
+    (void) sm; (void) did;
+
     if (zone == MOUSE_SNAP_TOP) {
         //
-        // NOTE: maximize to the usable display area (minus menu bar / dock) and float.
+        // NOTE: "aero snap" top: join the largest stack (the leaf with the most screen area) in
+        // the foreground. An empty layout gets the window as its root.
         //
-        if (src_view) window_manager_make_window_floating(sm, wm, window, true, false);
-        if (!window_check_flag(window, WINDOW_FLOAT)) return;
+        // The target is picked before untiling, matching the drag preview. Removing the window
+        // can merge nodes, so remember another window of the target rather than the node.
+        //
+        struct window_node *target = mouse_largest_stack(dst_view, window->id);
+        uint32_t target_wid = 0;
+        for (int i = 0; target && i < target->window_count && !target_wid; ++i) {
+            if (target->window_order[i] != window->id) target_wid = target->window_order[i];
+        }
 
-        CGRect f = display_bounds_constrained(did, false);
-        window_manager_animate_window((struct window_capture) { window, f.origin.x, f.origin.y, f.size.width, f.size.height });
+        if (src_view) {
+            space_manager_untile_window(src_view, window);
+            window_manager_remove_managed_window(wm, window->id);
+            window_manager_purify_window(wm, window);
+        } else {
+            window_clear_flag(window, WINDOW_FLOAT);
+        }
+
+        window_manager_adjust_layer(window, LAYER_BELOW);
+
+        struct window_node *best = target_wid ? view_find_window_node(dst_view, target_wid) : NULL;
+
+        if (best) {
+            view_stack_window_node(best, window);
+            window_manager_add_managed_window(wm, window, dst_view);
+            scripting_addition_order_window(window->id, 1, best->window_order[1]);
+
+            if (g_space_manager.stack_tab_height > 0) {
+                window_node_restack(dst_view, best);
+            } else {
+                struct area area = best->zoom ? best->zoom->area : best->area;
+                window_manager_animate_window((struct window_capture) { window, area.x, area.y, area.w, area.h });
+            }
+        } else {
+            view_add_window_node(dst_view, window);
+            window_manager_add_managed_window(wm, window, dst_view);
+            view_flush(dst_view);
+        }
+
+        if (wm->focused_window_id != window->id) {
+            window_manager_focus_window_with_raise(&window->application->psn, window->id, window->ref);
+        }
         return;
     }
 
