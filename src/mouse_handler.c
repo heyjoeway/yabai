@@ -130,6 +130,16 @@ enum mouse_drop_action mouse_determine_drop_action(struct mouse_state *ms, struc
     //
     int src_window_count = src_node ? src_node->window_count : 1;
 
+    //
+    // NOTE: mouse_drop_threshold: a tiled window dragged less than this far from where the
+    // button went down shows and takes no drop zone, so a small accidental drag snaps back.
+    //
+    if (src_node && ms->drop_threshold > 0) {
+        float dx = point.x - ms->down_location.x;
+        float dy = point.y - ms->down_location.y;
+        if (dx*dx + dy*dy < (float) ms->drop_threshold * (float) ms->drop_threshold) return MOUSE_DROP_ACTION_NONE;
+    }
+
     if ((CGRectContainsPoint(c, wp)) && (src_window_count == 1)) {
         return ms->drop_action == MOUSE_MODE_STACK ? MOUSE_DROP_ACTION_STACK : MOUSE_DROP_ACTION_SWAP;
     } else if ((CGRectContainsPoint(c, wp)) && src_node && (window_node_contains_window(src_node, dst_window->id))) {

@@ -51,8 +51,10 @@ extern bool g_verbose;
 #define COMMAND_CONFIG_MOUSE_ACTION2         "mouse_action2"
 #define COMMAND_CONFIG_MOUSE_DROP_ACTION     "mouse_drop_action"
 #define COMMAND_CONFIG_MOUSE_DROP_FLOAT      "mouse_drop_float"
+#define COMMAND_CONFIG_MOUSE_DROP_THRESHOLD  "mouse_drop_threshold"
 #define COMMAND_CONFIG_STACK_TAB_HEIGHT      "stack_tab_height"
 #define COMMAND_CONFIG_LIVE_RESIZE_PROXY     "live_resize_proxy"
+#define COMMAND_CONFIG_GRID_SKIP_POPUPS      "rule_grid_skip_popups"
 #define COMMAND_CONFIG_STACK_POP_GRID        "stack_pop_grid"
 #define COMMAND_CONFIG_STACK_LARGE_FLOATING  "stack_large_floating"
 #define COMMAND_CONFIG_EXTERNAL_BAR          "external_bar"
@@ -1700,12 +1702,32 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
             }
+        } else if (token_equals(command, COMMAND_CONFIG_GRID_SKIP_POPUPS)) {
+            struct token value = get_token(&message);
+            if (!token_is_valid(value)) {
+                fprintf(rsp, "%s\n", bool_str[g_window_manager.grid_skip_popups]);
+            } else if (token_equals(value, ARGUMENT_COMMON_VAL_OFF)) {
+                g_window_manager.grid_skip_popups = false;
+            } else if (token_equals(value, ARGUMENT_COMMON_VAL_ON)) {
+                g_window_manager.grid_skip_popups = true;
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.length, value.text, command.length, command.text, domain.length, domain.text);
+            }
         } else if (token_equals(command, COMMAND_CONFIG_STACK_TAB_HEIGHT)) {
             struct token_value value = token_to_value(get_token(&message));
             if (value.type == TOKEN_TYPE_INVALID) {
                 fprintf(rsp, "%d\n", g_space_manager.stack_tab_height);
             } else if (value.type == TOKEN_TYPE_INT) {
                 space_manager_set_stack_tab_height(&g_space_manager, value.int_value);
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_MOUSE_DROP_THRESHOLD)) {
+            struct token_value value = token_to_value(get_token(&message));
+            if (value.type == TOKEN_TYPE_INVALID) {
+                fprintf(rsp, "%d\n", g_mouse_state.drop_threshold);
+            } else if (value.type == TOKEN_TYPE_INT) {
+                g_mouse_state.drop_threshold = value.int_value;
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
             }

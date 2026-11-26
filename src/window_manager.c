@@ -116,6 +116,73 @@ void window_manager_apply_manage_rule_effects_to_window(struct space_manager *sm
     }
 }
 
+//
+// NOTE: rule_grid_skip_popups: windows a grid rule should leave at the size and place the app
+// chose. Dialogs, sheets, panels and fixed-size windows (no enabled zoom button, e.g. Finder
+// Get Info or the replace-file alert), windows torn out of a tab bar (created while the mouse
+// button is held), and Finder windows of mounted volumes or without a toolbar (disk image
+// installer windows).
+//
+static bool window_ax_child_has_role(struct window *window, CFStringRef role)
+{
+    bool result = false;
+    CFArrayRef children = NULL;
+    if (AXUIElementCopyAttributeValue(window->ref, kAXChildrenAttribute, (CFTypeRef *) &children) != kAXErrorSuccess || !children) return false;
+
+    for (CFIndex i = 0; i < CFArrayGetCount(children) && !result; ++i) {
+        CFTypeRef child_role = NULL;
+        AXUIElementRef child = (AXUIElementRef) CFArrayGetValueAtIndex(children, i);
+        if (AXUIElementCopyAttributeValue(child, kAXRoleAttribute, &child_role) == kAXErrorSuccess && child_role) {
+            result = CFEqual(child_role, role);
+            CFRelease(child_role);
+        }
+    }
+
+    CFRelease(children);
+    return result;
+}
+
+static bool window_has_enabled_zoom_button(struct window *window)
+{
+    bool result = false;
+    CFTypeRef button = NULL;
+    if (AXUIElementCopyAttributeValue(window->ref, kAXZoomButtonAttribute, &button) != kAXErrorSuccess || !button) return false;
+
+    CFTypeRef enabled = NULL;
+    if (AXUIElementCopyAttributeValue(button, kAXEnabledAttribute, &enabled) == kAXErrorSuccess && enabled) {
+        result = CFBooleanGetValue(enabled);
+        CFRelease(enabled);
+    }
+
+    CFRelease(button);
+    return result;
+}
+
+bool window_manager_grid_is_popup(struct window *window)
+{
+    if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)) return true;
+    if (!window_is_standard(window))                                                         return true;
+    if (!window_can_resize(window))                                                          return true;
+    if (!window_has_enabled_zoom_button(window))                                             return true;
+
+    if (window->application->name && string_equals(window->application->name, "Finder")) {
+        if (!window_ax_child_has_role(window, kAXToolbarRole)) return true;
+
+        CFTypeRef document = NULL;
+        if (AXUIElementCopyAttributeValue(window->ref, kAXDocumentAttribute, &document) == kAXErrorSuccess && document) {
+            bool on_volume = false;
+            if (CFGetTypeID(document) == CFStringGetTypeID()) {
+                CFStringRef prefix = CFSTR("file:///Volumes/");
+                on_volume = CFStringHasPrefix(document, prefix);
+            }
+            CFRelease(document);
+            if (on_volume) return true;
+        }
+    }
+
+    return false;
+}
+
 void window_manager_apply_rule_effects_to_window(struct space_manager *sm, struct window_manager *wm, struct window *window, struct rule_effects *effects)
 {
     if (effects->sid || effects->did) {
@@ -163,7 +230,7 @@ void window_manager_apply_rule_effects_to_window(struct space_manager *sm, struc
         }
     }
 
-    if (effects->grid[0] != 0 && effects->grid[1] != 0) {
+    if (effects->grid[0] != 0 && effects->grid[1] != 0 && !(wm->grid_skip_popups && window_manager_grid_is_popup(window))) {
         window_manager_apply_grid(sm, wm, window, effects->grid[0], effects->grid[1], effects->grid[2], effects->grid[3], effects->grid[4], effects->grid[5]);
     }
 }

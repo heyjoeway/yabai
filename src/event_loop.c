@@ -1783,7 +1783,8 @@ static EVENT_HANDLER(MOUSE_UP)
                 mouse_drop_action_warp(&g_window_manager, src_view, a_node, g_mouse_state.window, dst_view, b_node, window, SPLIT_Y, CHILD_FIRST);
             } break;
             case MOUSE_DROP_ACTION_NONE: {
-                /* silence compiler warning.. */
+                // dropped on another window but on no drop zone: back to its place in the layout
+                mouse_drop_no_target(&g_space_manager, &g_window_manager, src_view, dst_view, g_mouse_state.window, a_node);
             } break;
             }
         } else if (a_node) {

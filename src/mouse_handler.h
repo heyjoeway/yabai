@@ -78,6 +78,7 @@ struct mouse_state
     enum mouse_mode action2;
     volatile uint8_t modifier;
     enum mouse_mode drop_action;
+    int drop_threshold;
     bool drop_float;
     bool shake_armed;
     int shake_dir;

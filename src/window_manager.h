@@ -99,6 +99,7 @@ struct window_manager
     float window_animation_duration;
     int window_animation_easing;
     bool live_resize_proxy;
+    bool grid_skip_popups;
     struct rgba_color insert_feedback_color;
     struct scratchpad *scratchpad_window;
 };
