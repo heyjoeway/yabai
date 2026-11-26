@@ -678,9 +678,46 @@ static void window_proxy_debug_dump(uint32_t wid, const char *suffix, CGImageRef
           CGImageGetBitsPerPixel(image), CGImageGetAlphaInfo(image), CGImageGetBitmapInfo(image));
 }
 
+//
+// NOTE: debug probe: if /tmp/yabai-proxy/probe exists, the next snapshot is also captured with
+// each SLSHWCaptureWindowList option bit (and CGWindowListCreateImage, if it still exists) and
+// saved as <wid>-opt<bit>.png, to find a capture mode that keeps a window's transparency.
+// The probe file is removed afterwards.
+//
+static void window_proxy_debug_probe(int cid, uint32_t wid)
+{
+    if (unlink("/tmp/yabai-proxy/probe") != 0) return;
+
+    char suffix[32];
+    for (int bit = -1; bit < 24; ++bit) {
+        uint32_t options = bit < 0 ? 0 : (1u << bit);
+        CFArrayRef images = SLSHWCaptureWindowList(cid, &wid, 1, options);
+        if (images && CFArrayGetCount(images) > 0) {
+            snprintf(suffix, sizeof(suffix), "opt%d", bit);
+            window_proxy_debug_dump(wid, suffix, (CGImageRef) CFArrayGetValueAtIndex(images, 0));
+        } else {
+            debug("%s: option bit %d: no image\n", __FUNCTION__, bit);
+        }
+        if (images) CFRelease(images);
+    }
+
+    typedef CGImageRef (*cgwindowlist_fn)(CGRect, uint32_t, uint32_t, uint32_t);
+    cgwindowlist_fn fn = (cgwindowlist_fn) dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    if (fn) {
+        // kCGWindowListOptionIncludingWindow, kCGWindowImageBoundsIgnoreFraming | kCGWindowImageBestResolution
+        CGImageRef image = fn(CGRectNull, 1 << 3, wid, (1 << 0) | (1 << 3));
+        window_proxy_debug_dump(wid, "cgwindowlist", image);
+        if (image) CFRelease(image);
+        else debug("%s: CGWindowListCreateImage: no image\n", __FUNCTION__);
+    } else {
+        debug("%s: CGWindowListCreateImage not found\n", __FUNCTION__);
+    }
+}
+
 static void *window_manager_build_window_proxy_thread_proc(void *data)
 {
     struct window_animation *animation = data;
+    window_proxy_debug_probe(animation->cid, animation->wid);
 
     float alpha = 1.0f;
     SLSGetWindowAlpha(animation->cid, animation->wid, &alpha);
