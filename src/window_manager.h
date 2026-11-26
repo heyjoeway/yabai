@@ -97,6 +97,7 @@ struct window_manager
     float normal_window_opacity;
     float window_opacity_duration;
     float window_animation_duration;
+    float window_animation_crossfade;
     int window_animation_easing;
     bool live_resize_proxy;
     bool grid_skip_popups;

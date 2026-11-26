@@ -590,6 +590,22 @@ bool scripting_addition_swap_window_proxy_out(struct window_animation *animation
     return sa_payload_send(SA_OPCODE_WINDOW_SWAP_PROXY_OUT);
 }
 
+bool scripting_addition_reveal_window_proxy(struct window_animation *animation_list, int animation_count)
+{
+    uint32_t dummy_wid = 0;
+    sa_payload_init();
+    pack(animation_count);
+    for (int i = 0; i < animation_count; ++i) {
+        if (__atomic_load_n(&animation_list[i].skip, __ATOMIC_RELAXED)) {
+            pack(dummy_wid);
+        } else {
+            pack(animation_list[i].wid);
+            pack(animation_list[i].proxy.id);
+        }
+    }
+    return sa_payload_send(SA_OPCODE_WINDOW_PROXY_REVEAL);
+}
+
 bool scripting_addition_order_window(uint32_t a_wid, int order, uint32_t b_wid)
 {
     sa_payload_init();

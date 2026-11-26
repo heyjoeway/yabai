@@ -1003,6 +1003,31 @@ static void do_window_swap_proxy_out(char *message)
     CFRelease(transaction);
 }
 
+//
+// NOTE: show the real windows again but keep their proxies grouped above them, so the caller
+// can fade the proxies out (window_animation_crossfade) before removing them.
+//
+static void do_window_proxy_reveal(char *message)
+{
+    int count = 0;
+    unpack(count);
+    if (!count) return;
+
+    CFTypeRef transaction = SLSTransactionCreate(SLSMainConnectionID());
+    for (int i = 0; i < count; ++i) {
+        uint32_t wid;
+        unpack(wid);
+        if (!wid) continue;
+
+        uint32_t proxy_wid;
+        unpack(proxy_wid);
+
+        SLSTransactionSetWindowSystemAlpha(transaction, wid, 1.0f);
+    }
+    SLSTransactionCommit(transaction, 0);
+    CFRelease(transaction);
+}
+
 static void do_window_order(char *message)
 {
     uint32_t a_wid;
@@ -1164,6 +1189,9 @@ static void handle_message(int sockfd, char *message)
     } break;
     case SA_OPCODE_WINDOW_TO_SPACE: {
         do_window_move_to_space(message);
+    } break;
+    case SA_OPCODE_WINDOW_PROXY_REVEAL: {
+        do_window_proxy_reveal(message);
     } break;
     }
 }

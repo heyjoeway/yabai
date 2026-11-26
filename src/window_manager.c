@@ -599,6 +599,64 @@ static void *window_manager_build_window_proxy_thread_proc(void *data)
     return NULL;
 }
 
+//
+// NOTE: window_animation_crossfade: when an animation ends, the real windows are shown under
+// their proxies (snapshots) and the proxies fade out over this many seconds, so a window that
+// is still redrawing at its new size doesn't flash in. Takes ownership of the context.
+//
+static void window_manager_fade_proxies(int cid, struct window_animation *list, int count, float duration, void (^done)(void))
+{
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+
+        int steps = (int) (duration * 60.0f);
+        if (steps < 1) steps = 1;
+        useconds_t step_us = (useconds_t) (duration * 1000000.0f / (float) steps);
+
+        for (int k = 1; k <= steps; ++k) {
+            float alpha = 1.0f - (float) k / (float) steps;
+            CFTypeRef transaction = SLSTransactionCreate(cid);
+            for (int i = 0; i < count; ++i) {
+                if (__atomic_load_n(&list[i].skip, __ATOMIC_RELAXED) || !list[i].proxy.id) continue;
+                SLSTransactionSetWindowAlpha(transaction, list[i].proxy.id, alpha);
+            }
+            SLSTransactionCommit(transaction, 0);
+            CFRelease(transaction);
+            usleep(step_us);
+        }
+
+        //
+        // NOTE: a window that started a new animation meanwhile belongs to it (its real window
+        // is hidden under the new proxy); only remove our proxy then, don't show the window.
+        //
+        pthread_mutex_lock(&g_window_manager.window_animations_lock);
+        for (int i = 0; i < count; ++i) {
+            if (__atomic_load_n(&list[i].skip, __ATOMIC_RELAXED)) continue;
+            if (table_find(&g_window_manager.window_animations_table, &list[i].wid)) {
+                list[i].skip = true;
+                SLSOrderWindow(cid, list[i].proxy.id, 0, 0);
+                window_manager_destroy_window_proxy(cid, &list[i].proxy);
+            }
+        }
+        scripting_addition_swap_window_proxy_out(list, count);
+        for (int i = 0; i < count; ++i) {
+            if (__atomic_load_n(&list[i].skip, __ATOMIC_RELAXED)) continue;
+            window_manager_destroy_window_proxy(cid, &list[i].proxy);
+        }
+        pthread_mutex_unlock(&g_window_manager.window_animations_lock);
+
+        done();
+    });
+}
+
+static void window_manager_crossfade_proxies(struct window_animation_context *context, float duration)
+{
+    window_manager_fade_proxies(context->animation_connection, context->animation_list, context->animation_count, duration, ^{
+        SLSReleaseConnection(context->animation_connection);
+        free(context->animation_list);
+        free(context);
+    });
+}
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
 static CVReturn window_manager_animate_window_list_thread_proc(CVDisplayLinkRef link, const CVTimeStamp *now, const CVTimeStamp *output_time, CVOptionFlags flags, CVOptionFlags *flags_out, void *data)
@@ -641,23 +699,36 @@ static CVReturn window_manager_animate_window_list_thread_proc(CVDisplayLinkRef 
     CFRelease(transaction);
     if (t != 1.0f) goto out;
 
+    float crossfade = g_window_manager.window_animation_crossfade;
+
     pthread_mutex_lock(&g_window_manager.window_animations_lock);
     SLSDisableUpdate(context->animation_connection);
     window_manager_notify_jankyborders(context->animation_list, context->animation_count, 1326, true, true);
-    scripting_addition_swap_window_proxy_out(context->animation_list, context->animation_count);
-    for (int i = 0; i < animation_count; ++i) {
-        if (__atomic_load_n(&context->animation_list[i].skip, __ATOMIC_RELAXED)) continue;
+    if (crossfade > 0.0f) {
+        scripting_addition_reveal_window_proxy(context->animation_list, context->animation_count);
+        for (int i = 0; i < animation_count; ++i) {
+            if (__atomic_load_n(&context->animation_list[i].skip, __ATOMIC_RELAXED)) continue;
+            table_remove(&g_window_manager.window_animations_table, &context->animation_list[i].wid);
+        }
+    } else {
+        scripting_addition_swap_window_proxy_out(context->animation_list, context->animation_count);
+        for (int i = 0; i < animation_count; ++i) {
+            if (__atomic_load_n(&context->animation_list[i].skip, __ATOMIC_RELAXED)) continue;
 
-        table_remove(&g_window_manager.window_animations_table, &context->animation_list[i].wid);
-        window_manager_destroy_window_proxy(context->animation_connection, &context->animation_list[i].proxy);
-
+            table_remove(&g_window_manager.window_animations_table, &context->animation_list[i].wid);
+            window_manager_destroy_window_proxy(context->animation_connection, &context->animation_list[i].proxy);
+        }
     }
     SLSReenableUpdate(context->animation_connection);
     pthread_mutex_unlock(&g_window_manager.window_animations_lock);
 
-    SLSReleaseConnection(context->animation_connection);
-    free(context->animation_list);
-    free(context);
+    if (crossfade > 0.0f) {
+        window_manager_crossfade_proxies(context, crossfade);
+    } else {
+        SLSReleaseConnection(context->animation_connection);
+        free(context->animation_list);
+        free(context);
+    }
 
     CVDisplayLinkStop(link);
     CVDisplayLinkRelease(link);
@@ -985,9 +1056,18 @@ void window_manager_live_resize_end(void)
         window_manager_set_window_frame(s->list[i].window, s->list[i].x, s->list[i].y, s->list[i].w, s->list[i].h);
     }
 
+    float crossfade = g_window_manager.window_animation_crossfade;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 0.08f * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         SLSDisableUpdate(s->cid);
         window_manager_notify_jankyborders(s->list, s->count, 1326, true, false);
+        if (crossfade > 0.0f) {
+            scripting_addition_reveal_window_proxy(s->list, s->count);
+            SLSReenableUpdate(s->cid);
+            window_manager_fade_proxies(s->cid, s->list, s->count, crossfade, ^{
+                dispatch_async(dispatch_get_main_queue(), ^{ window_manager_live_resize_free(s); });
+            });
+            return;
+        }
         scripting_addition_swap_window_proxy_out(s->list, s->count);
         SLSReenableUpdate(s->cid);
         window_manager_live_resize_free(s);
