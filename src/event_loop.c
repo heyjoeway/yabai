@@ -1254,6 +1254,17 @@ static bool mouse_snap_candidate(struct view *src_view)
     return info.changed_position && !info.changed_size;
 }
 
+//
+// NOTE: aero-snap maximize (top edge) floats the window; with mouse_drop_float off a tiled
+// window never floats from a plain drag, so it gets no top zone.
+//
+static enum mouse_snap_zone mouse_snap_zone_for(struct view *src_view, CGPoint point, struct view **snap_view, uint32_t *snap_did)
+{
+    enum mouse_snap_zone zone = mouse_determine_snap_zone(point, snap_view, snap_did);
+    if (zone == MOUSE_SNAP_TOP && src_view && !g_mouse_state.drop_float) return MOUSE_SNAP_NONE;
+    return zone;
+}
+
 static void mouse_snap_feedback(struct view *view, enum mouse_snap_zone zone)
 {
     struct window_node *root = view->root;
@@ -1711,7 +1722,7 @@ static EVENT_HANDLER(MOUSE_UP)
     if (mouse_snap_candidate(src_view)) {
         struct view *snap_view = NULL;
         uint32_t snap_did = 0;
-        enum mouse_snap_zone zone = mouse_determine_snap_zone(point, &snap_view, &snap_did);
+        enum mouse_snap_zone zone = mouse_snap_zone_for(src_view, point, &snap_view, &snap_did);
         if (zone != MOUSE_SNAP_NONE) {
             mouse_clear_feedback();
             mouse_drop_snap(&g_space_manager, &g_window_manager, src_view, g_mouse_state.window, snap_view, snap_did, zone);
@@ -2016,7 +2027,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
     if (mouse_snap_candidate(src_view)) {
         struct view *snap_view = NULL;
         uint32_t snap_did = 0;
-        enum mouse_snap_zone zone = mouse_determine_snap_zone(point, &snap_view, &snap_did);
+        enum mouse_snap_zone zone = mouse_snap_zone_for(src_view, point, &snap_view, &snap_did);
         if (zone != MOUSE_SNAP_NONE) {
             mouse_snap_feedback(snap_view, zone);
             g_mouse_state.snap_zone = zone;
@@ -2114,7 +2125,12 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
                     if (!mouse_live_resize_proxy_step(src_view, g_mouse_state.window->id)) {
                         view_flush_except(src_view, g_mouse_state.window->id);
                     }
-                } else {
+                } else if (g_mouse_state.drop_float) {
+                    //
+                    // NOTE: a moved edge with no split line behind it (a screen edge) floats the
+                    // window on release; with mouse_drop_float off it keeps tiling and the
+                    // resize snaps back to the layout instead.
+                    //
                     g_mouse_state.resize_float = true;
                     if (g_mouse_state.resize_virtual) mouse_live_resize_proxy_step(NULL, g_mouse_state.window->id);
                 }
