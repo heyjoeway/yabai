@@ -652,6 +652,32 @@ static CGImageRef cgimage_over_backdrop(CGImageRef image, uint32_t argb)
     return result ? result : (CGImageRef) CFRetain(image);
 }
 
+//
+// NOTE: debug_output on: save each window snapshot to /tmp/yabai-proxy/<wid>-capture.png (as
+// captured) and <wid>-proxy.png (as drawn, after window_animation_backdrop), and log its format.
+//
+static void window_proxy_debug_dump(uint32_t wid, const char *suffix, CGImageRef image)
+{
+    if (!g_verbose || !image) return;
+
+    mkdir("/tmp/yabai-proxy", 0755);
+    char path[256];
+    snprintf(path, sizeof(path), "/tmp/yabai-proxy/%d-%s.png", wid, suffix);
+
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *) path, strlen(path), false);
+    CGImageDestinationRef dest = url ? CGImageDestinationCreateWithURL(url, CFSTR("public.png"), 1, NULL) : NULL;
+    if (dest) {
+        CGImageDestinationAddImage(dest, image, NULL);
+        CGImageDestinationFinalize(dest);
+        CFRelease(dest);
+    }
+    if (url) CFRelease(url);
+
+    debug("%s: %s %zux%zu bpc %zu bpp %zu alpha_info %d bitmap_info 0x%x\n", __FUNCTION__, path,
+          CGImageGetWidth(image), CGImageGetHeight(image), CGImageGetBitsPerComponent(image),
+          CGImageGetBitsPerPixel(image), CGImageGetAlphaInfo(image), CGImageGetBitmapInfo(image));
+}
+
 static void *window_manager_build_window_proxy_thread_proc(void *data)
 {
     struct window_animation *animation = data;
@@ -672,6 +698,8 @@ static void *window_manager_build_window_proxy_thread_proc(void *data)
                                ? (CGImageRef) CFRetain(CFArrayGetValueAtIndex(image_array, 0))
                                : cgimage_restore_alpha((CGImageRef) CFArrayGetValueAtIndex(image_array, 0));
         CFRelease(image_array);
+        window_proxy_debug_dump(animation->wid, "capture", animation->proxy.image);
+        debug("%s: wid %d window alpha %.3f backdrop 0x%08x\n", __FUNCTION__, animation->wid, alpha, g_window_manager.window_animation_backdrop);
 
         uint32_t backdrop = g_window_manager.window_animation_backdrop;
         if (backdrop >> 24 && animation->proxy.image) {
@@ -679,6 +707,7 @@ static void *window_manager_build_window_proxy_thread_proc(void *data)
             CFRelease(animation->proxy.image);
             animation->proxy.image = composited;
         }
+        window_proxy_debug_dump(animation->wid, "proxy", animation->proxy.image);
     } else {
         animation->proxy.image = NULL;
     }
