@@ -104,6 +104,7 @@ struct window
     int layer;
     char *scratchpad;
     bool stack_ordered_out;
+    float min_w, min_h;
 };
 
 enum window_flag

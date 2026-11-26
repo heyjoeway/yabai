@@ -75,6 +75,9 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunused-parameter"
+// apps that size in steps (terminal cells) may overshoot a little; that is not a minimum
+#define MIN_SIZE_SLACK 24
+
 static EVENT_HANDLER(APPLICATION_LAUNCHED)
 {
     struct process *process = context;
@@ -786,6 +789,10 @@ static EVENT_HANDLER(WINDOW_RESIZED)
     bool windowed_fullscreen = CGRectEqualToRect(window->windowed_frame, window->frame);
     window->frame = new_frame;
 
+    // a window seen smaller than its learned minimum: the app allows that now
+    if (window->min_w > 0.0f && new_frame.size.width  + 2.0f < window->min_w) window->min_w = new_frame.size.width;
+    if (window->min_h > 0.0f && new_frame.size.height + 2.0f < window->min_h) window->min_h = new_frame.size.height;
+
     if (!was_fullscreen && is_fullscreen) {
         struct view *view = window_manager_find_managed_window(&g_window_manager, window);
         if (view) {
@@ -827,6 +834,16 @@ static EVENT_HANDLER(WINDOW_RESIZED)
                             g_mouse_state.dblclick_wid = 0;
                             window_manager_make_window_floating(&g_space_manager, &g_window_manager, window, true, false);
                         } else if (space_is_visible(view->sid)) {
+                            //
+                            // NOTE: larger than its tile: maybe the app's minimum size. Ask again
+                            // (the flush below) and check shortly after whether it still refuses.
+                            //
+                            if (new_frame.size.width > wa.w + MIN_SIZE_SLACK || new_frame.size.height > wa.h + MIN_SIZE_SLACK) {
+                                uint32_t probe_wid = window->id;
+                                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25f * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                                    event_loop_post(&g_event_loop, MIN_SIZE_PROBE, (void *)(intptr_t) probe_wid, 0);
+                                });
+                            }
                             window_node_flush(node);
                         } else {
                             view_set_flag(view, VIEW_IS_DIRTY);
@@ -1412,6 +1429,27 @@ static bool mouse_live_resize_proxy_step(struct view *view, uint32_t dragged_wid
     //
     if (g_mouse_state.resize_virtual && g_mouse_state.window && g_mouse_state.window->id == dragged_wid) {
         CGRect f = g_mouse_state.resize_frame;
+
+        //
+        // NOTE: a tiled window shows the frame the layout gives it (which honours minimum sizes);
+        // a floating one is held at its learned minimum size on the side being dragged.
+        //
+        struct window_node *dnode = view ? view_find_window_node(view, dragged_wid) : NULL;
+        if (dnode) {
+            struct area a = window_node_window_area(dnode, dragged_wid);
+            f = (CGRect) {{ a.x, a.y }, { a.w, a.h }};
+        } else {
+            struct window *dw = g_mouse_state.window;
+            if (dw->min_w > 0.0f && f.size.width < dw->min_w) {
+                if (g_mouse_state.direction & HANDLE_LEFT) f.origin.x = CGRectGetMaxX(f) - dw->min_w;
+                f.size.width = dw->min_w;
+            }
+            if (dw->min_h > 0.0f && f.size.height < dw->min_h) {
+                if (g_mouse_state.direction & HANDLE_TOP) f.origin.y = CGRectGetMaxY(f) - dw->min_h;
+                f.size.height = dw->min_h;
+            }
+        }
+
         ts_buf_push(list, ((struct window_capture) { .window = g_mouse_state.window, .x = f.origin.x, .y = f.origin.y, .w = f.size.width, .h = f.size.height }));
     }
 
@@ -2410,6 +2448,69 @@ static EVENT_HANDLER(STACK_REFLOW)
     struct view *view = window_manager_find_managed_window(&g_window_manager, window);
     struct window_node *node = view ? view_find_window_node(view, wid) : NULL;
     if (node && node->window_count > 1) window_node_restack(view, node);
+}
+
+//
+// NOTE: a tiled window came back larger than its tile and was asked again; if it is still
+// larger, that is its minimum size. Re-layout with it.
+//
+static EVENT_HANDLER(MIN_SIZE_PROBE)
+{
+    uint32_t wid = (uint32_t)(intptr_t) context;
+    struct window *window = window_manager_find_window(&g_window_manager, wid);
+    if (!window) return;
+    if (g_mouse_state.window == window && g_mouse_state.current_action != MOUSE_MODE_NONE) return;
+
+    struct view *view = window_manager_find_managed_window(&g_window_manager, window);
+    struct window_node *node = view ? view_find_window_node(view, wid) : NULL;
+    if (!node) return;
+
+    struct area wa = window_node_window_area(node, wid);
+    CGRect f = window_ax_frame(window);
+    bool learned = false;
+
+    if (f.size.width > wa.w + MIN_SIZE_SLACK && f.size.width > window->min_w) {
+        window->min_w = f.size.width;
+        learned = true;
+    }
+    if (f.size.height > wa.h + MIN_SIZE_SLACK && f.size.height > window->min_h) {
+        window->min_h = f.size.height;
+        learned = true;
+    }
+
+    if (learned) {
+        debug("%s: window %d minimum size %.0fx%.0f\n", __FUNCTION__, wid, window->min_w, window->min_h);
+        view_update(view);
+        view_flush(view);
+    }
+}
+
+//
+// NOTE: the windows of a view can't all get their minimum size: float the one with the largest
+// minimum, repeatedly, until the rest fit.
+//
+static EVENT_HANDLER(MIN_SIZE_CHECK)
+{
+    uint64_t sid = (uint64_t)(intptr_t) context;
+    struct view *view = space_manager_find_view(&g_space_manager, sid);
+    if (!view) return;
+
+    bool floated = false;
+    for (int tries = 0; tries < 32; ++tries) {
+        view_update(view);
+        struct window *window = view_min_size_overflow_window(view);
+        if (!window) break;
+
+        debug("%s: floating window %d (minimum %.0fx%.0f) so space %lld fits\n", __FUNCTION__, window->id, window->min_w, window->min_h, sid);
+        window_manager_make_window_floating(&g_space_manager, &g_window_manager, window, true, false);
+        if (!window_check_flag(window, WINDOW_FLOAT)) break;
+        floated = true;
+    }
+
+    if (floated) {
+        view_update(view);
+        view_flush(view);
+    }
 }
 
 static EVENT_HANDLER(ANIMATION_CHECK)

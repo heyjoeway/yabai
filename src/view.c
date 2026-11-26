@@ -185,6 +185,50 @@ static void area_make_pair(enum window_node_split split, int gap, float ratio, s
     }
 }
 
+//
+// NOTE: minimum window sizes. macOS doesn't expose an app's minimum size, so yabai learns it
+// (window->min_w/min_h) when an app refuses a smaller frame. A node's minimum is what its
+// windows need: for a stack, the largest window minimum plus that window's tab inset; for a
+// split, the two sides plus the gap along the split, the larger side across it.
+//
+int window_node_stack_inset(struct window_node *node, uint32_t wid, int height);
+
+struct node_min_size { int w, h; };
+
+static struct node_min_size window_node_min_size(struct view *view, struct window_node *node)
+{
+    struct node_min_size r = { 0, 0 };
+
+    if (!node->left && !node->right) {
+        for (int i = 0; i < node->window_count; ++i) {
+            struct window *window = window_manager_find_window(&g_window_manager, node->window_list[i]);
+            if (!window) continue;
+
+            int mw = (int) ceilf(window->min_w);
+            int mh = (int) ceilf(window->min_h);
+            if (mh > 0) mh += window_node_stack_inset(node, window->id, 1 << 20);
+            if (mw > r.w) r.w = mw;
+            if (mh > r.h) r.h = mh;
+        }
+        return r;
+    }
+
+    struct node_min_size a = window_node_min_size(view, node->left);
+    struct node_min_size b = window_node_min_size(view, node->right);
+    int gap = window_node_get_gap(view);
+    enum window_node_split split = node->split != SPLIT_NONE ? node->split : window_node_get_split(view, node);
+
+    if (split == SPLIT_Y) {
+        r.w = (a.w || b.w) ? a.w + b.w + gap : 0;
+        r.h = max(a.h, b.h);
+    } else {
+        r.w = max(a.w, b.w);
+        r.h = (a.h || b.h) ? a.h + b.h + gap : 0;
+    }
+
+    return r;
+}
+
 static void area_make_pair_for_node(struct view *view, struct window_node *node)
 {
     enum window_node_split split = window_node_get_split(view, node);
@@ -195,6 +239,62 @@ static void area_make_pair_for_node(struct view *view, struct window_node *node)
 
     node->split = split;
     node->ratio = ratio;
+
+    //
+    // NOTE: move the split so both sides get at least their minimum size, if they can both fit.
+    // (If they can't, MIN_SIZE_CHECK floats windows until they do.)
+    //
+    struct node_min_size a = window_node_min_size(view, node->left);
+    struct node_min_size b = window_node_min_size(view, node->right);
+    bool horizontal = split == SPLIT_Y;
+    int avail  = (horizontal ? node->area.w : node->area.h) - gap;
+    int a_min  = horizontal ? a.w : a.h;
+    int b_min  = horizontal ? b.w : b.h;
+    int a_size = horizontal ? node->left->area.w : node->left->area.h;
+    int b_size = horizontal ? node->right->area.w : node->right->area.h;
+
+    if (avail > 0 && a_min + b_min <= avail && (a_size < a_min || b_size < b_min)) {
+        int left_size = a_size < a_min ? a_min : avail - b_min;
+        float new_ratio = (float) left_size / (float) avail;
+        if (in_range_ii(new_ratio, 0.1f, 0.9f)) node->ratio = new_ratio;
+
+        if (horizontal) {
+            node->left->area.w  = left_size;
+            node->right->area.x = node->left->area.x + left_size + gap;
+            node->right->area.w = avail - left_size;
+        } else {
+            node->left->area.h  = left_size;
+            node->right->area.y = node->left->area.y + left_size + gap;
+            node->right->area.h = avail - left_size;
+        }
+    }
+}
+
+//
+// NOTE: the window to float when the view's windows can't all get their minimum size: the one
+// with the largest minimum along the overflowing axis. NULL when everything fits.
+//
+struct window *view_min_size_overflow_window(struct view *view)
+{
+    if (view->layout != VIEW_BSP || !view->root) return NULL;
+
+    struct node_min_size r = window_node_min_size(view, view->root);
+    bool over_w = r.w > view->root->area.w;
+    bool over_h = r.h > view->root->area.h;
+    if (!over_w && !over_h) return NULL;
+
+    struct window *best = NULL;
+    float best_min = 0.0f;
+    for (struct window_node *node = window_node_find_first_leaf(view->root); node; node = window_node_find_next_leaf(node)) {
+        for (int i = 0; i < node->window_count; ++i) {
+            struct window *window = window_manager_find_window(&g_window_manager, node->window_list[i]);
+            if (!window) continue;
+            float m = over_w ? window->min_w : window->min_h;
+            if (!best || m > best_min) { best = window; best_min = m; }
+        }
+    }
+
+    return best_min > 0.0f ? best : NULL;
 }
 
 static inline bool window_node_is_occupied(struct window_node *node)
@@ -1164,6 +1264,10 @@ bool view_is_dirty(struct view *view)
 
 void view_flush(struct view *view)
 {
+    if (view_min_size_overflow_window(view)) {
+        event_loop_post(&g_event_loop, MIN_SIZE_CHECK, (void *)(intptr_t) view->sid, 0);
+    }
+
     if (space_is_visible(view->sid)) {
         window_node_flush(view->root);
         view_clear_flag(view, VIEW_IS_DIRTY);
