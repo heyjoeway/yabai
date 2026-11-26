@@ -26,7 +26,6 @@
 #include <execinfo.h>
 #include <signal.h>
 #include <unistd.h>
-#include <dlfcn.h>
 #include <sys/wait.h>
 #include <sys/stat.h>
 #include <sys/types.h>

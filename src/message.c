@@ -32,7 +32,6 @@ extern bool g_verbose;
 #define COMMAND_CONFIG_OPACITY_DURATION      "window_opacity_duration"
 #define COMMAND_CONFIG_ANIMATION_DURATION    "window_animation_duration"
 #define COMMAND_CONFIG_ANIMATION_CROSSFADE   "window_animation_crossfade"
-#define COMMAND_CONFIG_ANIMATION_BACKDROP    "window_animation_backdrop"
 #define COMMAND_CONFIG_ANIMATION_EASING      "window_animation_easing"
 #define COMMAND_CONFIG_SHADOW                "window_shadow"
 #define COMMAND_CONFIG_MENUBAR_OPACITY       "menubar_opacity"
@@ -1318,17 +1317,6 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                     daemon_fail(rsp, "command '%.*s' for domain '%.*s' requires Screen Recording permissions! ignoring request..\n", command.length, command.text, domain.length, domain.text);
                     CGRequestScreenCaptureAccess();
                 }
-            } else {
-                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
-            }
-        } else if (token_equals(command, COMMAND_CONFIG_ANIMATION_BACKDROP)) {
-            struct token_value value = token_to_value(get_token(&message));
-            if (value.type == TOKEN_TYPE_INVALID) {
-                fprintf(rsp, "0x%08x\n", g_window_manager.window_animation_backdrop);
-            } else if (value.type == TOKEN_TYPE_U32) {
-                g_window_manager.window_animation_backdrop = value.u32_value;
-            } else if (value.type == TOKEN_TYPE_INT && value.int_value == 0) {
-                g_window_manager.window_animation_backdrop = 0;
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
             }
