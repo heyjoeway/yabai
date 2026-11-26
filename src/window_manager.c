@@ -571,6 +571,49 @@ static void window_manager_destroy_window_proxy(int animation_connection, struct
     }
 }
 
+//
+// NOTE: window_animation_backdrop (0xAARRGGBB): composite a snapshot over a solid color, so
+// translucent parts of a window (sidebars, transparent terminals) don't show the desktop through
+// a stretched proxy. Only pixels that are mostly opaque count as inside the window, so the
+// rounded corners and anti-aliased edges keep their transparency. Returns a new image.
+//
+static CGImageRef cgimage_over_backdrop(CGImageRef image, uint32_t argb)
+{
+    int width  = (int) CGImageGetWidth(image);
+    int height = (int) CGImageGetHeight(image);
+    int pitch  = width * 4;
+    uint8_t *data = (uint8_t *) calloc((size_t) height * pitch, 1);
+    if (!data) return (CGImageRef) CFRetain(image);
+
+    CGColorSpaceRef color_space = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(data, width, height, 8, pitch, color_space, kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(color_space);
+    if (!context) { free(data); return (CGImageRef) CFRetain(image); }
+    CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+
+    uint32_t ba = (argb >> 24) & 0xff;
+    uint32_t br = ((argb >> 16) & 0xff) * ba / 255;
+    uint32_t bg = ((argb >>  8) & 0xff) * ba / 255;
+    uint32_t bb = ((argb >>  0) & 0xff) * ba / 255;
+
+    for (int i = 0; i < width * height; ++i) {
+        uint8_t *p = data + i * 4;
+        uint32_t a = p[3];
+        if (a < 128 || a == 255) continue;
+
+        uint32_t inv = 255 - a;
+        p[0] = (uint8_t) (p[0] + br * inv / 255);
+        p[1] = (uint8_t) (p[1] + bg * inv / 255);
+        p[2] = (uint8_t) (p[2] + bb * inv / 255);
+        p[3] = (uint8_t) (a + ba * inv / 255);
+    }
+
+    CGImageRef result = CGBitmapContextCreateImage(context);
+    CGContextRelease(context);
+    free(data);
+    return result ? result : (CGImageRef) CFRetain(image);
+}
+
 static void *window_manager_build_window_proxy_thread_proc(void *data)
 {
     struct window_animation *animation = data;
@@ -591,6 +634,13 @@ static void *window_manager_build_window_proxy_thread_proc(void *data)
                                ? (CGImageRef) CFRetain(CFArrayGetValueAtIndex(image_array, 0))
                                : cgimage_restore_alpha((CGImageRef) CFArrayGetValueAtIndex(image_array, 0));
         CFRelease(image_array);
+
+        uint32_t backdrop = g_window_manager.window_animation_backdrop;
+        if (backdrop >> 24 && animation->proxy.image) {
+            CGImageRef composited = cgimage_over_backdrop(animation->proxy.image, backdrop);
+            CFRelease(animation->proxy.image);
+            animation->proxy.image = composited;
+        }
     } else {
         animation->proxy.image = NULL;
     }
