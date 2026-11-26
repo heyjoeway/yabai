@@ -699,7 +699,7 @@ static CVReturn window_manager_animate_window_list_thread_proc(CVDisplayLinkRef 
     CFRelease(transaction);
     if (t != 1.0f) goto out;
 
-    float crossfade = g_window_manager.window_animation_crossfade;
+    float crossfade = context->animation_crossfade;
 
     pthread_mutex_lock(&g_window_manager.window_animations_lock);
     SLSDisableUpdate(context->animation_connection);
@@ -746,6 +746,7 @@ void window_manager_animate_window_list_async(struct window_capture *window_list
     context->animation_count    = window_count;
     context->animation_list     = malloc(window_count * sizeof(struct window_animation));
     context->animation_duration = g_window_manager.window_animation_duration;
+    context->animation_crossfade = g_window_manager.window_animation_crossfade;
     context->animation_easing   = g_window_manager.window_animation_easing;
     context->animation_clock    = 0;
 

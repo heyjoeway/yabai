@@ -635,7 +635,15 @@ void window_node_restack(struct view *view, struct window_node *node)
         }
     }
 
-    if (changed) window_manager_animate_window_list(changed, ts_buf_len(changed));
+    //
+    // NOTE: switching tabs in a stack looks better without window_animation_crossfade.
+    //
+    if (changed) {
+        float crossfade = g_window_manager.window_animation_crossfade;
+        g_window_manager.window_animation_crossfade = 0.0f;
+        window_manager_animate_window_list(changed, ts_buf_len(changed));
+        g_window_manager.window_animation_crossfade = crossfade;
+    }
 
     //
     // NOTE: if the window under the mouse is being re-flowed (e.g. its tab was just clicked and

@@ -81,6 +81,7 @@ struct window_animation_context
     int animation_connection;
     int animation_easing;
     float animation_duration;
+    float animation_crossfade;
     uint64_t animation_clock;
     struct window_animation *animation_list;
     int animation_count;
