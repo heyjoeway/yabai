@@ -574,8 +574,7 @@ static void window_manager_destroy_window_proxy(int animation_connection, struct
 //
 // NOTE: window_animation_backdrop (0xAARRGGBB): composite a snapshot over a solid color, so
 // translucent parts of a window (sidebars, transparent terminals) don't show the desktop through
-// a stretched proxy. Only pixels that are mostly opaque count as inside the window, so the
-// rounded corners and anti-aliased edges keep their transparency. Returns a new image.
+// a stretched proxy. Returns a new image.
 //
 static CGImageRef cgimage_over_backdrop(CGImageRef image, uint32_t argb)
 {
@@ -596,17 +595,56 @@ static CGImageRef cgimage_over_backdrop(CGImageRef image, uint32_t argb)
     uint32_t bg = ((argb >>  8) & 0xff) * ba / 255;
     uint32_t bb = ((argb >>  0) & 0xff) * ba / 255;
 
-    for (int i = 0; i < width * height; ++i) {
-        uint8_t *p = data + i * 4;
-        uint32_t a = p[3];
-        if (a < 128 || a == 255) continue;
-
-        uint32_t inv = 255 - a;
-        p[0] = (uint8_t) (p[0] + br * inv / 255);
-        p[1] = (uint8_t) (p[1] + bg * inv / 255);
-        p[2] = (uint8_t) (p[2] + bb * inv / 255);
-        p[3] = (uint8_t) (a + ba * inv / 255);
+    //
+    // NOTE: a pixel is inside the window when it lies strictly between the outermost visible
+    // pixels of both its row and its column. That fills a background of any transparency
+    // (iTerm2 at 70% transparency is still "inside") while the rounded corners and the
+    // anti-aliased outline keep their own alpha.
+    //
+    const uint8_t visible = 8;
+    int *col_top    = (int *) malloc(sizeof(int) * width);
+    int *col_bottom = (int *) malloc(sizeof(int) * width);
+    if (!col_top || !col_bottom) {
+        free(col_top); free(col_bottom);
+        CGContextRelease(context); free(data);
+        return (CGImageRef) CFRetain(image);
     }
+
+    for (int x = 0; x < width; ++x) { col_top[x] = height; col_bottom[x] = -1; }
+    for (int y = 0; y < height; ++y) {
+        uint8_t *row = data + (size_t) y * pitch;
+        for (int x = 0; x < width; ++x) {
+            if (row[x * 4 + 3] <= visible) continue;
+            if (y < col_top[x])    col_top[x] = y;
+            if (y > col_bottom[x]) col_bottom[x] = y;
+        }
+    }
+
+    for (int y = 0; y < height; ++y) {
+        uint8_t *row = data + (size_t) y * pitch;
+
+        int left = -1, right = -1;
+        for (int x = 0; x < width; ++x)      if (row[x * 4 + 3] > visible) { left  = x; break; }
+        for (int x = width - 1; x >= 0; --x) if (row[x * 4 + 3] > visible) { right = x; break; }
+        if (left < 0 || right - left < 2) continue;
+
+        for (int x = left + 1; x < right; ++x) {
+            if (y <= col_top[x] || y >= col_bottom[x]) continue;
+
+            uint8_t *p = row + x * 4;
+            uint32_t a = p[3];
+            if (a == 255) continue;
+
+            uint32_t inv = 255 - a;
+            p[0] = (uint8_t) (p[0] + br * inv / 255);
+            p[1] = (uint8_t) (p[1] + bg * inv / 255);
+            p[2] = (uint8_t) (p[2] + bb * inv / 255);
+            p[3] = (uint8_t) (a + ba * inv / 255);
+        }
+    }
+
+    free(col_top);
+    free(col_bottom);
 
     CGImageRef result = CGBitmapContextCreateImage(context);
     CGContextRelease(context);
