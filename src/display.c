@@ -152,7 +152,24 @@ CGRect display_bounds_constrained(uint32_t did, bool ignore_external_bar)
     if (!display_manager_dock_hidden()) {
         if (did == display_manager_dock_display_id()) {
             CGRect dock = display_manager_dock_rect();
-            switch (display_manager_dock_orientation()) {
+
+            //
+            // NOTE: while the Dock is being reconfigured (its settings changed, or another app
+            // hiding or resizing it) its rect can briefly come back as large as the whole display,
+            // which would leave almost no room to tile. A real Dock is never more than half of
+            // the display thick (width when it is on the side, height at the bottom), so ignore a
+            // rect that is.
+            //
+            int orientation = display_manager_dock_orientation();
+            CGRect display = CGDisplayBounds(did);
+            bool side = orientation == DOCK_ORIENTATION_LEFT || orientation == DOCK_ORIENTATION_RIGHT;
+            if (side ? dock.size.width  > display.size.width  / 2.0f
+                     : dock.size.height > display.size.height / 2.0f) {
+                debug("%s: ignoring implausible dock rect %.0fx%.0f\n", __FUNCTION__, dock.size.width, dock.size.height);
+                return frame;
+            }
+
+            switch (orientation) {
             case DOCK_ORIENTATION_LEFT: {
                 frame.origin.x   += dock.size.width;
                 frame.size.width -= dock.size.width;

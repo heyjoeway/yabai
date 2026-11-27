@@ -278,6 +278,12 @@ struct window *view_min_size_overflow_window(struct view *view)
 {
     if (view->layout != VIEW_BSP || !view->root) return NULL;
 
+    //
+    // NOTE: a tiling area this small means the screen size was misread for a moment (e.g. a
+    // bogus Dock rect), not that the windows don't fit; floating them would be permanent.
+    //
+    if (view->root->area.w < 200 || view->root->area.h < 200) return NULL;
+
     struct node_min_size r = window_node_min_size(view, view->root);
     bool over_w = r.w > view->root->area.w;
     bool over_h = r.h > view->root->area.h;
