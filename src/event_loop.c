@@ -2515,6 +2515,12 @@ static EVENT_HANDLER(MIN_SIZE_CHECK)
     }
 }
 
+static EVENT_HANDLER(STARTUP_RESCAN)
+{
+    bool added = window_manager_retry_startup_applications(&g_space_manager, &g_window_manager);
+    debug("%s: %s\n", __FUNCTION__, added ? "found more windows" : "nothing new");
+}
+
 static EVENT_HANDLER(ANIMATION_CHECK)
 {
     int count = window_manager_abort_stale_animations(g_window_manager.window_animation_duration + 1.0f);

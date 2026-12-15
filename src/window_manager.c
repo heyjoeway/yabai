@@ -116,6 +116,8 @@ void window_manager_apply_manage_rule_effects_to_window(struct space_manager *sm
     }
 }
 
+static bool g_window_manager_starting;
+
 //
 // NOTE: rule_grid_skip_popups: windows a grid rule should leave at the size and place the app
 // chose. Dialogs, sheets, panels and fixed-size windows (no enabled zoom button, e.g. Finder
@@ -230,7 +232,11 @@ void window_manager_apply_rule_effects_to_window(struct space_manager *sm, struc
         }
     }
 
-    if (effects->grid[0] != 0 && effects->grid[1] != 0 && !(wm->grid_skip_popups && window_manager_grid_is_popup(window))) {
+    //
+    // NOTE: windows that existed before yabai started keep their size and place, also when they
+    // are only found after startup (see window_manager_retry_startup_applications).
+    //
+    if (effects->grid[0] != 0 && effects->grid[1] != 0 && !g_window_manager_starting && !(wm->grid_skip_popups && window_manager_grid_is_popup(window))) {
         window_manager_apply_grid(sm, wm, window, effects->grid[0], effects->grid[1], effects->grid[2], effects->grid[3], effects->grid[4], effects->grid[5]);
     }
 }
@@ -3240,6 +3246,43 @@ void window_manager_init(struct window_manager *wm)
     pthread_mutex_init(&wm->window_animations_lock, NULL);
 }
 
+//
+// NOTE: retry apps that could not be observed when yabai started, and look again for windows of
+// observed apps that could not be resolved. Windows found this way are treated like the ones
+// found at startup: they start floating where they are. Returns true if any window was added.
+//
+static ProcessSerialNumber *g_startup_retry_psn;
+
+bool window_manager_retry_startup_applications(struct space_manager *sm, struct window_manager *wm)
+{
+    int window_count = wm->window.count;
+    g_window_manager_starting = true;
+
+    for (int i = 0; i < buf_len(g_startup_retry_psn); ++i) {
+        struct process *process = process_manager_find_process(&g_process_manager, &g_startup_retry_psn[i]);
+        if (!process || process->terminated || window_manager_find_application(wm, process->pid)) {
+            buf_del(g_startup_retry_psn, i--);
+            continue;
+        }
+
+        struct application *application = application_create(process);
+        if (application_observe(application)) {
+            debug("%s: now observing %s (%d)\n", __FUNCTION__, process->name, process->pid);
+            window_manager_add_application(wm, application);
+            window_manager_add_existing_application_windows(sm, wm, application, -1);
+            buf_del(g_startup_retry_psn, i--);
+        } else {
+            application_unobserve(application);
+            application_destroy(application);
+        }
+    }
+
+    space_manager_refresh_application_windows(sm);
+
+    g_window_manager_starting = false;
+    return window_count != wm->window.count;
+}
+
 void window_manager_begin(struct space_manager *sm, struct window_manager *wm)
 {
     g_window_manager_starting = true;
@@ -3252,8 +3295,10 @@ void window_manager_begin(struct space_manager *sm, struct window_manager *wm)
                 window_manager_add_application(wm, application);
                 window_manager_add_existing_application_windows(sm, wm, application, -1);
             } else {
+                debug("%s: could not observe %s (%d) yet, will retry\n", __FUNCTION__, process->name, process->pid);
                 application_unobserve(application);
                 application_destroy(application);
+                buf_push(g_startup_retry_psn, process->psn);
             }
         } else {
             debug("%s: %s (%d) is not observable, subscribing to activationPolicy changes\n", __FUNCTION__, process->name, process->pid);
@@ -3262,6 +3307,18 @@ void window_manager_begin(struct space_manager *sm, struct window_manager *wm)
     })
     [pool drain];
     g_window_manager_starting = false;
+
+    //
+    // NOTE: apps that were still launching when yabai started (e.g. both opened at login) may not
+    // answer accessibility requests yet, and some of their windows may not be resolvable yet.
+    // Without a retry those windows are never tracked: no snapping, shaking, dropping.
+    //
+    float delays[] = { 1.0f, 2.0f, 4.0f, 8.0f, 15.0f, 30.0f, 60.0f };
+    for (int i = 0; i < array_count(delays); ++i) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t) (delays[i] * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            event_loop_post(&g_event_loop, STARTUP_RESCAN, NULL, 0);
+        });
+    }
 
     struct window *window = window_manager_focused_window(wm);
     if (window) {
