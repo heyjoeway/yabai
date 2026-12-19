@@ -1620,6 +1620,7 @@ static EVENT_HANDLER(MOUSE_DOWN)
     debug("%s: %.2f, %.2f\n", __FUNCTION__, point.x, point.y);
 
     struct window *window = window_manager_find_window_at_point(&g_window_manager, point);
+    if (!window) window = window_manager_track_untracked_window(&g_space_manager, &g_window_manager, window_manager_window_id_at_point(point));
     if (!window || window_check_flag(window, WINDOW_FULLSCREEN)) goto out;
 
     g_mouse_state.window = window;

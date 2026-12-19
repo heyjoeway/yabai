@@ -1356,6 +1356,27 @@ struct window *window_manager_find_window_at_point(struct window_manager *wm, CG
     return window_manager_find_window(wm, window_id);
 }
 
+//
+// NOTE: the id of the window at a point, tracked by yabai or not (same lookup as
+// window_manager_find_window_at_point).
+//
+uint32_t window_manager_window_id_at_point(CGPoint point)
+{
+    CGPoint window_point;
+    uint32_t window_id = 0;
+    int window_cid = 0;
+
+    SLSFindWindowAndOwner(g_connection, 0, 1, 0, &point, &window_point, &window_id, &window_cid);
+    if (g_connection == window_cid) SLSFindWindowAndOwner(g_connection, window_id, -1, 0, &point, &window_point, &window_id, &window_cid);
+
+    if (window_manager_window_connection_is_jankyborders(window_cid)) {
+        SLSFindWindowAndOwner(g_connection, window_id, -1, 0, &point, &window_point, &window_id, &window_cid);
+        if (g_connection == window_cid) SLSFindWindowAndOwner(g_connection, window_id, -1, 0, &point, &window_point, &window_id, &window_cid);
+    }
+
+    return window_id;
+}
+
 struct window *window_manager_find_window_below_cursor(struct window_manager *wm)
 {
     CGPoint cursor;
@@ -3281,6 +3302,76 @@ bool window_manager_retry_startup_applications(struct space_manager *sm, struct 
 
     g_window_manager_starting = false;
     return window_count != wm->window.count;
+}
+
+//
+// NOTE: a click on a window yabai doesn't track: try again to observe its app, or to resolve the
+// app's windows. Catches apps that never answered accessibility requests when they (or yabai)
+// started, however long that took. Windows found this way start floating where they are.
+// Returns the window if it is tracked now.
+//
+struct window *window_manager_track_untracked_window(struct space_manager *sm, struct window_manager *wm, uint32_t wid)
+{
+    if (!wid) return NULL;
+
+    struct window *window = window_manager_find_window(wm, wid);
+    if (window) return window;
+
+    int cid = 0;
+    pid_t pid = 0;
+    SLSGetWindowOwner(g_connection, wid, &cid);
+    SLSConnectionGetPID(cid, &pid);
+    if (pid <= 0 || pid == getpid()) return NULL;
+
+    static pid_t last_pid;
+    static uint64_t last_time;
+    uint64_t now = read_os_timer();
+    if (pid == last_pid && read_os_timer() - last_time < read_os_freq()) return NULL;
+    last_pid = pid;
+    last_time = now;
+
+    struct application *application = window_manager_find_application(wm, pid);
+    if (!application) {
+        struct process *process = NULL;
+        table_for (struct process *p, g_process_manager.process, {
+            if (p->pid == pid) { process = p; break; }
+        })
+
+        if (!process || process->terminated) {
+            debug("%s: window %d belongs to pid %d, which yabai doesn't know as an app\n", __FUNCTION__, wid, pid);
+            return NULL;
+        }
+
+        if (!workspace_application_is_observable(process)) {
+            debug("%s: window %d: %s (%d) is not observable\n", __FUNCTION__, wid, process->name, pid);
+            return NULL;
+        }
+
+        application = application_create(process);
+        if (!application_observe(application)) {
+            debug("%s: window %d: still could not observe %s (%d)\n", __FUNCTION__, wid, process->name, pid);
+            application_unobserve(application);
+            application_destroy(application);
+            return NULL;
+        }
+
+        debug("%s: window %d: now observing %s (%d)\n", __FUNCTION__, wid, process->name, pid);
+        window_manager_add_application(wm, application);
+    }
+
+    int refresh_index = -1;
+    for (int i = 0; i < buf_len(wm->applications_to_refresh); ++i) {
+        if (wm->applications_to_refresh[i] == application) { refresh_index = i; break; }
+    }
+
+    bool starting = g_window_manager_starting;
+    g_window_manager_starting = true;
+    window_manager_add_existing_application_windows(sm, wm, application, refresh_index);
+    g_window_manager_starting = starting;
+
+    window = window_manager_find_window(wm, wid);
+    debug("%s: window %d of %s %s\n", __FUNCTION__, wid, application->name, window ? "is now tracked" : "could not be resolved");
+    return window;
 }
 
 void window_manager_begin(struct space_manager *sm, struct window_manager *wm)

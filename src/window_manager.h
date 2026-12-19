@@ -220,6 +220,8 @@ void window_manager_validate_and_check_for_windows_on_space(struct space_manager
 void window_manager_correct_for_mission_control_changes(struct space_manager *sm, struct window_manager *wm);
 void window_manager_handle_display_add_and_remove(struct space_manager *sm, struct window_manager *wm, uint32_t did);
 bool window_manager_retry_startup_applications(struct space_manager *sm, struct window_manager *wm);
+uint32_t window_manager_window_id_at_point(CGPoint point);
+struct window *window_manager_track_untracked_window(struct space_manager *sm, struct window_manager *wm, uint32_t wid);
 void window_manager_begin(struct space_manager *sm, struct window_manager *wm);
 void window_manager_init(struct window_manager *wm);
 
