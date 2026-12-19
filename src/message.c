@@ -54,6 +54,7 @@ extern bool g_verbose;
 #define COMMAND_CONFIG_MOUSE_DROP_ACTION     "mouse_drop_action"
 #define COMMAND_CONFIG_MOUSE_DROP_FLOAT      "mouse_drop_float"
 #define COMMAND_CONFIG_MOUSE_DROP_THRESHOLD  "mouse_drop_threshold"
+#define COMMAND_CONFIG_MOUSE_SHAKE_COOLDOWN  "mouse_shake_cooldown"
 #define COMMAND_CONFIG_STACK_TAB_HEIGHT      "stack_tab_height"
 #define COMMAND_CONFIG_LIVE_RESIZE_PROXY     "live_resize_proxy"
 #define COMMAND_CONFIG_GRID_SKIP_POPUPS      "rule_grid_skip_popups"
@@ -1748,6 +1749,15 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 fprintf(rsp, "%d\n", g_mouse_state.drop_threshold);
             } else if (value.type == TOKEN_TYPE_INT) {
                 g_mouse_state.drop_threshold = value.int_value;
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_MOUSE_SHAKE_COOLDOWN)) {
+            struct token_value value = token_to_value(get_token(&message));
+            if (value.type == TOKEN_TYPE_INVALID) {
+                fprintf(rsp, "%f\n", g_mouse_state.shake_cooldown);
+            } else if ((value.type == TOKEN_TYPE_FLOAT || value.type == TOKEN_TYPE_INT) && value.float_value >= 0.0f) {
+                g_mouse_state.shake_cooldown = value.float_value;
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
             }

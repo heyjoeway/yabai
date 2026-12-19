@@ -1301,6 +1301,16 @@ static void mouse_shake_restart(float x)
 static bool mouse_shake_update(float x)
 {
     uint64_t now = read_os_timer();
+
+    //
+    // NOTE: mouse_shake_cooldown: after a shake, wait this many seconds before counting another
+    // one, so one long shake doesn't toggle the drop twice.
+    //
+    if (g_mouse_state.shake_count > 0 &&
+        (float) (now - g_mouse_state.last_shake_time) / (float) read_os_freq() < g_mouse_state.shake_cooldown) {
+        mouse_shake_restart(x);
+        return false;
+    }
     float elapsed = g_mouse_state.shake_start_time
                   ? ((float) (now - g_mouse_state.shake_start_time) / (float) read_os_freq())
                   : 0.0f;
@@ -1326,6 +1336,7 @@ static bool mouse_shake_update(float x)
         g_mouse_state.shake_extreme_x = x;
         if (++g_mouse_state.shake_reversals >= SHAKE_REVERSALS) {
             ++g_mouse_state.shake_count;
+            g_mouse_state.last_shake_time = now;
             mouse_shake_restart(x);
             debug("%s: window %d shaken (%d)\n", __FUNCTION__, g_mouse_state.window->id, g_mouse_state.shake_count);
             return true;

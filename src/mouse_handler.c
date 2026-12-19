@@ -553,6 +553,7 @@ void mouse_state_init(struct mouse_state *state)
     state->action2     = MOUSE_MODE_RESIZE;
     state->drop_action = MOUSE_MODE_SWAP;
     state->drop_float  = false;
+    state->shake_cooldown = 1.0f;
 }
 
 bool mouse_handler_begin(struct mouse_state *mouse_state, uint32_t mask)

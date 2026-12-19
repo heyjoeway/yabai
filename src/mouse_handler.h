@@ -79,6 +79,8 @@ struct mouse_state
     volatile uint8_t modifier;
     enum mouse_mode drop_action;
     int drop_threshold;
+    float shake_cooldown;
+    uint64_t last_shake_time;
     bool drop_float;
     bool shake_armed;
     int shake_count;
