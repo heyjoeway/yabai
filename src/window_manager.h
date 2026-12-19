@@ -98,6 +98,7 @@ struct window_manager
     float window_opacity_duration;
     float window_animation_duration;
     float window_animation_crossfade;
+    float stack_large_new_windows;
     int window_animation_easing;
     bool live_resize_proxy;
     bool grid_skip_popups;
@@ -196,6 +197,7 @@ void window_manager_send_window_to_space(struct space_manager *sm, struct window
 struct window *window_manager_create_and_add_window(struct space_manager *sm, struct window_manager *wm, struct application *application, AXUIElementRef window_ref, uint32_t window_id, bool one_shot_rules);
 struct window **window_manager_add_application_windows(struct space_manager *sm, struct window_manager *wm, struct application *application, int *count);
 bool window_manager_add_existing_application_windows(struct space_manager *sm, struct window_manager *wm, struct application *application, int refresh_index);
+bool window_manager_grid_is_popup(struct window *window);
 int window_manager_stack_large_floating_windows(struct space_manager *sm, struct window_manager *wm, float fraction);
 enum window_op_error window_manager_apply_grid(struct space_manager *sm, struct window_manager *wm, struct window *window, unsigned r, unsigned c, unsigned x, unsigned y, unsigned w, unsigned h);
 void window_manager_purify_window(struct window_manager *wm, struct window *window);

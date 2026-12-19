@@ -14,6 +14,7 @@ volatile bool __pending_gesture;
 volatile bool __pending_synthesized_gesture;
 volatile uint64_t __last_gesture_time;
 volatile uint64_t __last_cmd_tab_time;
+volatile int __mouse_drag_seq;
 
 static void update_window_notifications(void)
 {
@@ -561,6 +562,68 @@ static EVENT_HANDLER(APPLICATION_HIDDEN)
     event_signal_push(SIGNAL_APPLICATION_HIDDEN, application);
 }
 
+//
+// NOTE: where a new window that starts floating goes:
+//  - a new native tab (Finder, Terminal, ...) is a new window at the exact frame of the window it
+//    was opened from; when that window is tiled, stack the tab with it, so switching tabs swaps
+//    windows within the stack instead of floating one of them.
+//  - stack_large_new_windows: a window opened at least that fraction of the screen wide and tall
+//    joins the largest stack (most screen area) on its space, or becomes the only tile of an
+//    empty layout.
+//
+static void window_place_new_floating_window(struct window *window)
+{
+    if (!window->is_root || !window->is_eligible)                              return;
+    if (window_manager_find_managed_window(&g_window_manager, window))          return;
+    if (window->application->is_hidden || window_check_flag(window, WINDOW_MINIMIZE)) return;
+    if (window_check_flag(window, WINDOW_FULLSCREEN) || window_is_sticky(window->id)) return;
+    if (!window_is_standard(window) || !window_level_is_standard(window))       return;
+
+    uint64_t sid = window_space(window->id);
+    struct view *view = space_manager_find_view(&g_space_manager, sid);
+    if (!view || view->layout != VIEW_BSP) return;
+
+    struct window_node *target = NULL;
+
+    struct window *origin = window_manager_find_window(&g_window_manager, g_window_manager.focused_window_id);
+    if (origin && origin != window && origin->application == window->application &&
+        window_manager_find_managed_window(&g_window_manager, origin) == view &&
+        fabs(origin->frame.origin.x - window->frame.origin.x) <= 4.0 &&
+        fabs(origin->frame.origin.y - window->frame.origin.y) <= 4.0 &&
+        fabs(origin->frame.size.width  - window->frame.size.width)  <= 4.0 &&
+        fabs(origin->frame.size.height - window->frame.size.height) <= 4.0) {
+        target = view_find_window_node(view, origin->id);
+        debug("%s: window %d looks like a new tab of %d, stacking it there\n", __FUNCTION__, window->id, origin->id);
+    }
+
+    float fraction = g_window_manager.stack_large_new_windows;
+    if (!target && fraction > 0.0f && !window_manager_grid_is_popup(window)) {
+        CGRect bounds = display_bounds_constrained(window_display_id(window->id), false);
+        if (window->frame.size.width  >= fraction * bounds.size.width &&
+            window->frame.size.height >= fraction * bounds.size.height) {
+            target = mouse_largest_stack(view, 0);
+            if (!target && view->root && !view->root->left && !view->root->right && view->root->window_count == 0) {
+                debug("%s: large new window %d becomes the only tile\n", __FUNCTION__, window->id);
+                window_clear_flag(window, WINDOW_FLOAT);
+                window_manager_adjust_layer(window, LAYER_BELOW);
+                view_add_window_node(view, window);
+                window_manager_add_managed_window(&g_window_manager, window, view);
+                view_flush(view);
+                return;
+            }
+            if (target) debug("%s: large new window %d joins the largest stack\n", __FUNCTION__, window->id);
+        }
+    }
+
+    if (!target || target->window_count + 1 >= NODE_MAX_WINDOW_COUNT) return;
+
+    window_clear_flag(window, WINDOW_FLOAT);
+    window_manager_adjust_layer(window, LAYER_BELOW);
+    view_stack_window_node(target, window);
+    window_manager_add_managed_window(&g_window_manager, window, view);
+    window_node_restack(view, target);
+}
+
 static EVENT_HANDLER(WINDOW_CREATED)
 {
     uint32_t window_id = ax_window_id(context);
@@ -602,6 +665,8 @@ static EVENT_HANDLER(WINDOW_CREATED)
 
         struct view *view = space_manager_tile_window_on_space(&g_space_manager, window, sid);
         window_manager_add_managed_window(&g_window_manager, window, view);
+    } else {
+        window_place_new_floating_window(window);
     }
 
     if (window_manager_is_window_eligible(window)) {
@@ -797,6 +862,7 @@ static EVENT_HANDLER(WINDOW_RESIZED)
     if (!was_fullscreen && is_fullscreen) {
         struct view *view = window_manager_find_managed_window(&g_window_manager, window);
         if (view) {
+            stack_memory_remember(view, window);
             space_manager_untile_window(view, window);
             window_manager_remove_managed_window(&g_window_manager, window->id);
             window_manager_purify_window(&g_window_manager, window);
@@ -805,8 +871,22 @@ static EVENT_HANDLER(WINDOW_RESIZED)
         window_manager_wait_for_native_fullscreen_transition(window);
 
         if (window_manager_should_manage_window(window) && !window_manager_find_managed_window(&g_window_manager, window)) {
-            struct view *view = space_manager_tile_window_on_space(&g_space_manager, window, window_space(window->id));
-            window_manager_add_managed_window(&g_window_manager, window, view);
+            //
+            // NOTE: a stacked window that went native fullscreen (e.g. a video in Chrome) goes back
+            // into its stack, as the front tab, instead of splitting a new tile.
+            //
+            uint64_t sid = window_space(window->id);
+            struct view *sview = space_manager_find_view(&g_space_manager, sid);
+            struct window_node *stack = sview && sview->layout == VIEW_BSP ? stack_memory_recall(sview, window) : NULL;
+            if (stack) {
+                window_manager_adjust_layer(window, LAYER_BELOW);
+                view_stack_window_node(stack, window);
+                window_manager_add_managed_window(&g_window_manager, window, sview);
+                window_node_restack(sview, stack);
+            } else {
+                struct view *view = space_manager_tile_window_on_space(&g_space_manager, window, sid);
+                window_manager_add_managed_window(&g_window_manager, window, view);
+            }
         }
     } else if (!was_fullscreen == !is_fullscreen) {
         if (g_mouse_state.current_action == MOUSE_MODE_MOVE && g_mouse_state.window == window) {
@@ -1365,7 +1445,7 @@ static void mouse_focus_stacked_window(struct view *view, struct window *window)
 }
 
 //
-// NOTE: stack_pop_grid: a window that leaves a multi-window stack by floating (shaken out, or
+// NOTE: stack_pop_grid: a window that leaves the layout by floating (shaken out of any tile, or a multi-window stack
 // dropped outside the drop zones) takes the size of that grid cell span, positioned under the
 // cursor: centred horizontally on it, with its top edge (title bar) kept where it is.
 //
@@ -1466,6 +1546,94 @@ static bool mouse_live_resize_proxy_step(struct view *view, uint32_t dragged_wid
     return true;
 }
 
+//
+// NOTE: dropping through floating windows: the drop target is the tiled window under the cursor
+// by layout position, whatever floating windows lie on top. Returns true if the cursor is over a
+// tile; *window is then its front window other than the dragged one (or NULL if there is none).
+//
+static bool mouse_tiled_window_at_point(struct view *view, CGPoint point, uint32_t dragged_wid, struct window **window)
+{
+    *window = NULL;
+    if (!view || view->layout != VIEW_BSP || !view->root) return false;
+
+    for (struct window_node *node = window_node_find_first_leaf(view->root); node; node = window_node_find_next_leaf(node)) {
+        if (!node->window_count) continue;
+        if (point.x < node->area.x || point.x >= node->area.x + node->area.w ||
+            point.y < node->area.y || point.y >= node->area.y + node->area.h) continue;
+
+        for (int i = 0; i < node->window_count; ++i) {
+            if (node->window_order[i] == dragged_wid) continue;
+            *window = window_manager_find_window(&g_window_manager, node->window_order[i]);
+            if (*window) break;
+        }
+        return true;
+    }
+
+    return false;
+}
+
+static struct window *mouse_drop_target_window(struct view *view, CGPoint point, uint32_t dragged_wid)
+{
+    struct window *window;
+    if (mouse_tiled_window_at_point(view, point, dragged_wid, &window)) return window;
+
+    window = window_manager_find_window_at_point_filtering_window(&g_window_manager, point, dragged_wid);
+    if (!window) window = window_manager_find_window_at_point(&g_window_manager, point);
+    return window;
+}
+
+//
+// NOTE: while a window is dragged where it can be dropped onto the layout, floating windows fade
+// out so the tiles (and drop zones) behind them can be seen.
+//
+#define FLOAT_FADE_ALPHA    0.2f
+#define FLOAT_FADE_DURATION 0.15f
+#define FLOAT_FADE_MAX      64
+
+static uint32_t g_faded_windows[FLOAT_FADE_MAX];
+static int g_faded_window_count;
+static bool g_floats_faded;
+
+static void mouse_fade_floating_windows(uint32_t dragged_wid)
+{
+    if (g_floats_faded) return;
+    g_floats_faded = true;
+    g_faded_window_count = 0;
+
+    table_for (struct window *window, g_window_manager.window, {
+        if (g_faded_window_count >= FLOAT_FADE_MAX) break;
+        if (window->id == dragged_wid || !window->is_root || !window->is_eligible) continue;
+        if (window_manager_find_managed_window(&g_window_manager, window))         continue;
+        if (window->application->is_hidden || window_check_flag(window, WINDOW_MINIMIZE)) continue;
+        uint8_t ordered_in = 0;
+        SLSWindowIsOrderedIn(g_connection, window->id, &ordered_in);
+        if (!ordered_in)                                                           continue;
+        if (!space_is_visible(window_space(window->id)))                           continue;
+
+        if (scripting_addition_set_opacity(window->id, FLOAT_FADE_ALPHA, FLOAT_FADE_DURATION)) {
+            g_faded_windows[g_faded_window_count++] = window->id;
+        }
+    })
+}
+
+static void mouse_unfade_floating_windows(void)
+{
+    if (!g_floats_faded) return;
+    g_floats_faded = false;
+
+    for (int i = 0; i < g_faded_window_count; ++i) {
+        struct window *window = window_manager_find_window(&g_window_manager, g_faded_windows[i]);
+        if (!window) continue;
+
+        float opacity = 1.0f;
+        if (g_window_manager.enable_window_opacity) {
+            opacity = window->id == g_window_manager.focused_window_id ? g_window_manager.active_window_opacity : g_window_manager.normal_window_opacity;
+        }
+        scripting_addition_set_opacity(window->id, opacity, FLOAT_FADE_DURATION);
+    }
+    g_faded_window_count = 0;
+}
+
 static inline bool view_is_empty_bsp(struct view *view)
 {
     return view && view->layout == VIEW_BSP && view->root && !view->root->left && !view->root->right && view->root->window_count == 0;
@@ -1482,7 +1650,7 @@ static struct window *mouse_floating_drop_target(CGPoint point, struct view **ds
     *dst_node = NULL;
     if (!*dst_view || (*dst_view)->layout != VIEW_BSP) return NULL;
 
-    struct window *window = window_manager_find_window_at_point_filtering_window(&g_window_manager, point, g_mouse_state.window->id);
+    struct window *window = mouse_drop_target_window(*dst_view, point, g_mouse_state.window->id);
     if (!window || window == g_mouse_state.window) return NULL;
 
     *dst_node = view_find_window_node(*dst_view, window->id);
@@ -1500,6 +1668,8 @@ static void mouse_clear_feedback(void)
 
 static void mouse_floating_drag_feedback(CGPoint point)
 {
+    mouse_fade_floating_windows(g_mouse_state.window->id);
+
     struct view *dst_view;
     struct window_node *b_node;
     struct window *window = mouse_floating_drop_target(point, &dst_view, &b_node);
@@ -1611,8 +1781,69 @@ static bool mission_control_verify_active(void)
     return false;
 }
 
+//
+// NOTE: right button held while dragging a floating window: resize it (modifier-resize style:
+// the corner nearest the cursor, or all edges from the middle third) until the right button is
+// released, then go on moving it.
+//
+static void mouse_rmb_resize_begin(CGPoint point)
+{
+    struct window *window = g_mouse_state.window;
+    if (!window || window_manager_find_managed_window(&g_window_manager, window)) return;
+    if (g_mouse_state.current_action != MOUSE_MODE_NONE && g_mouse_state.current_action != MOUSE_MODE_MOVE) return;
+
+    CGRect frame = window_ax_frame(window);
+    g_mouse_state.rmb_resize = true;
+    g_mouse_state.current_action = MOUSE_MODE_RESIZE;
+    g_mouse_state.window_frame = frame;
+    g_mouse_state.resize_frame = frame;
+    g_mouse_state.resize_origin = point;
+    g_mouse_state.down_location = point;
+    g_mouse_state.resize_virtual = false;
+    g_mouse_state.resize_center = false;
+    g_mouse_state.last_moved_time = 0;
+    g_mouse_state.direction = 0;
+
+    CGPoint mid = { CGRectGetMidX(frame), CGRectGetMidY(frame) };
+    if (fabsf((float) (point.x - mid.x)) < frame.size.width / 6.0f &&
+        fabsf((float) (point.y - mid.y)) < frame.size.height / 6.0f) {
+        g_mouse_state.direction = HANDLE_LEFT | HANDLE_RIGHT | HANDLE_TOP | HANDLE_BOTTOM;
+        g_mouse_state.resize_center = true;
+    } else {
+        g_mouse_state.direction |= point.x < mid.x ? HANDLE_LEFT : HANDLE_RIGHT;
+        g_mouse_state.direction |= point.y < mid.y ? HANDLE_TOP  : HANDLE_BOTTOM;
+    }
+
+    debug("%s: window %d handles 0x%x\n", __FUNCTION__, window->id, g_mouse_state.direction);
+}
+
+static void mouse_rmb_resize_end(CGPoint point)
+{
+    struct window *window = g_mouse_state.window;
+    if (!g_mouse_state.rmb_resize || !window) return;
+
+    CGRect f = g_mouse_state.resize_virtual ? g_mouse_state.resize_frame : window_ax_frame(window);
+    if (g_mouse_state.resize_virtual) window_manager_set_window_frame(window, f.origin.x, f.origin.y, f.size.width, f.size.height);
+    window_manager_live_resize_end();
+
+    g_mouse_state.rmb_resize = false;
+    g_mouse_state.resize_virtual = false;
+    g_mouse_state.resize_center = false;
+    g_mouse_state.direction = 0;
+    g_mouse_state.current_action = MOUSE_MODE_MOVE;
+    g_mouse_state.window_frame = f;
+    g_mouse_state.down_location = point;
+
+    debug("%s: window %d -> {%.0f,%.0f %.0fx%.0f}, moving again\n", __FUNCTION__, window->id, f.origin.x, f.origin.y, f.size.width, f.size.height);
+}
+
 static EVENT_HANDLER(MOUSE_DOWN)
 {
+    if (param1 & MOUSE_RMB_DURING_DRAG) {
+        if (!mission_control_is_active()) mouse_rmb_resize_begin(CGEventGetLocation(context));
+        goto out;
+    }
+
     if (mission_control_verify_active())                 goto out;
     if (g_mouse_state.current_action != MOUSE_MODE_NONE) goto out;
 
@@ -1624,6 +1855,8 @@ static EVENT_HANDLER(MOUSE_DOWN)
     if (!window || window_check_flag(window, WINDOW_FULLSCREEN)) goto out;
 
     g_mouse_state.window = window;
+    g_mouse_state.window_floating = !window_manager_find_managed_window(&g_window_manager, window);
+    g_mouse_state.rmb_resize = false;
     g_mouse_state.window_frame = g_mouse_state.window->frame;
     g_mouse_state.down_location = point;
     g_mouse_state.direction = 0;
@@ -1645,6 +1878,17 @@ static EVENT_HANDLER(MOUSE_DOWN)
         g_mouse_state.current_action = g_mouse_state.action1;
     } else if (button == kCGMouseButtonRight && g_mouse_state.modifier == mod) {
         g_mouse_state.current_action = g_mouse_state.action2;
+    }
+
+    //
+    // NOTE: a lone tile (one stack filling the whole space) can't be resized: there is no split
+    // line to move. Ignore modifier resizes, and hold native edge drags at the tile's frame.
+    //
+    struct view *lock_view = window_manager_find_managed_window(&g_window_manager, window);
+    g_mouse_state.resize_locked = lock_view && lock_view->layout == VIEW_BSP && lock_view->root &&
+                                  !lock_view->root->left && !lock_view->root->right;
+    if (g_mouse_state.resize_locked && g_mouse_state.current_action == MOUSE_MODE_RESIZE) {
+        g_mouse_state.current_action = MOUSE_MODE_NONE;
     }
 
 
@@ -1718,6 +1962,11 @@ out:
 
 static EVENT_HANDLER(MOUSE_UP)
 {
+    if (param1 & MOUSE_RMB_DURING_DRAG) {
+        mouse_rmb_resize_end(CGEventGetLocation(context));
+        goto out;
+    }
+
     if (mission_control_is_active()) goto out;
     if (!g_mouse_state.window)       goto res;
 
@@ -1782,8 +2031,7 @@ static EVENT_HANDLER(MOUSE_UP)
         uint64_t cursor_sid = display_space_id(display_manager_point_display_id(point));
         struct view *dst_view = space_manager_find_view(&g_space_manager, cursor_sid);
 
-        struct window *window = window_manager_find_window_at_point_filtering_window(&g_window_manager, point, g_mouse_state.window->id);
-        if (!window) window = window_manager_find_window_at_point(&g_window_manager, point);
+        struct window *window = mouse_drop_target_window(dst_view, point, g_mouse_state.window->id);
         if (window == g_mouse_state.window) window = NULL;
 
         struct window_node *a_node = view_find_window_node(src_view, g_mouse_state.window->id);
@@ -1899,6 +2147,8 @@ err:
     window_manager_live_resize_end();
     g_mouse_state.window = NULL;
 res:
+    g_mouse_state.rmb_resize = false;
+    mouse_unfade_floating_windows();
     g_mouse_state.current_action = MOUSE_MODE_NONE;
 out:
     CFRelease(context);
@@ -1906,6 +2156,14 @@ out:
 
 static EVENT_HANDLER(MOUSE_DRAGGED)
 {
+    //
+    // NOTE: a mouse that reports very often (high polling rate, or a virtual HID driver such as
+    // Karabiner's or LinearMouse's in between) can queue drag events faster than a window move
+    // (a round trip to the Dock) completes, and the window falls behind the cursor. Only handle
+    // the newest queued drag event; it carries the latest position.
+    //
+    if (param1 != __atomic_load_n(&__mouse_drag_seq, __ATOMIC_ACQUIRE)) goto out;
+
     if (mission_control_is_active()) goto out;
     if (!g_mouse_state.window)       goto out;
 
@@ -1924,6 +2182,22 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
         (fabsf((float) (point.x - g_mouse_state.resize_origin.x)) > 3.0f ||
          fabsf((float) (point.y - g_mouse_state.resize_origin.y)) > 3.0f)) {
         g_mouse_state.drag_far = true;
+    }
+
+    if (g_mouse_state.resize_locked && g_mouse_state.current_action == MOUSE_MODE_NONE &&
+        !CGSizeEqualToSize(g_mouse_state.window->frame.size, g_mouse_state.window_frame.size)) {
+        uint64_t now = read_os_timer();
+        float dt = ((float) now - g_mouse_state.last_moved_time) * (1000.0f / (float) read_os_freq());
+        if (dt >= 16.0f) {
+            g_mouse_state.last_moved_time = now;
+            struct view *lock_view = window_manager_find_managed_window(&g_window_manager, g_mouse_state.window);
+            struct window_node *lock_node = lock_view ? view_find_window_node(lock_view, g_mouse_state.window->id) : NULL;
+            if (lock_node) {
+                struct area a = window_node_window_area(lock_node, g_mouse_state.window->id);
+                window_manager_set_window_frame(g_mouse_state.window, a.x, a.y, a.w, a.h);
+            }
+        }
+        goto out;
     }
 
     if (g_mouse_state.current_action == MOUSE_MODE_MOVE) {
@@ -2053,11 +2327,11 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
             if (g_mouse_state.shake_armed) {
                 mouse_clear_feedback();
                 g_mouse_state.snap_zone = MOUSE_SNAP_NONE;
-                struct window_node *shake_node = view_find_window_node(src_view, g_mouse_state.window->id);
-                bool was_stacked = shake_node && shake_node->window_count > 1;
+                // any window shaken out of the layout takes the stack_pop_grid size, stacked or not
                 window_manager_make_window_floating(&g_space_manager, &g_window_manager, g_mouse_state.window, true, false);
-                if (was_stacked) mouse_pop_to_stack_pop_size(g_mouse_state.window, point);
+                mouse_pop_to_stack_pop_size(g_mouse_state.window, point);
                 g_mouse_state.shake_floated = window_check_flag(g_mouse_state.window, WINDOW_FLOAT);
+                if (g_mouse_state.shake_floated) g_mouse_state.window_floating = true;
                 if (g_mouse_state.shake_floated) goto out;
             }
         }
@@ -2092,9 +2366,16 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
         uint64_t cursor_sid = display_space_id(display_manager_point_display_id(point));
         struct view *dst_view = space_manager_find_view(&g_space_manager, cursor_sid);
 
-        struct window *window = window_manager_find_window_at_point_filtering_window(&g_window_manager, point, g_mouse_state.window->id);
-        if (!window) window = window_manager_find_window_at_point(&g_window_manager, point);
+        struct window *window = mouse_drop_target_window(dst_view, point, g_mouse_state.window->id);
         if (window == g_mouse_state.window) window = NULL;
+
+        //
+        // NOTE: past the drop threshold, fade floating windows so the layout behind them shows.
+        //
+        float fdx = (float) (point.x - g_mouse_state.down_location.x);
+        float fdy = (float) (point.y - g_mouse_state.down_location.y);
+        float fth = (float) (g_mouse_state.drop_threshold > 0 ? g_mouse_state.drop_threshold : 0);
+        if (fdx*fdx + fdy*fdy >= fth*fth) mouse_fade_floating_windows(g_mouse_state.window->id);
 
         struct window_node *a_node = view_find_window_node(src_view, g_mouse_state.window->id);
         struct window_node *b_node = window ? view_find_window_node(dst_view, window->id) : NULL;

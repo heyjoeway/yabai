@@ -1,6 +1,7 @@
 extern struct event_loop g_event_loop;
 extern volatile bool __pending_gesture;
 extern volatile uint64_t __last_gesture_time;
+extern volatile int __mouse_drag_seq;
 
 static inline uint8_t mouse_mod_from_cgflags(uint32_t cgflags)
 {
@@ -30,6 +31,31 @@ static MOUSE_HANDLER(mouse_handler)
     } break;
     case kCGEventLeftMouseDown:
     case kCGEventRightMouseDown: {
+        //
+        // NOTE: right button pressed while a floating window is being dragged with the left one:
+        // resize it for as long as the right button is held. A native title-bar drag is ended for
+        // the app (synthetic left-up) and yabai moves the window itself from then on.
+        //
+        if (type == kCGEventRightMouseDown && mouse_state->window && mouse_state->window_floating &&
+            CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, kCGMouseButtonLeft)) {
+            if (!mouse_state->consume_mouse_click && !mouse_state->native_drag_taken) {
+                CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, CGEventGetLocation(event), kCGMouseButtonLeft);
+                if (up) {
+                    CGEventTapPostEvent(proxy, up);
+                    CFRelease(up);
+                }
+                mouse_state->native_drag_taken = true;
+            }
+            mouse_state->rmb_active = true;
+            event_loop_post(&g_event_loop, MOUSE_DOWN, (void *) CFRetain(event), MOUSE_RMB_DURING_DRAG);
+            return NULL;
+        }
+
+        if (type == kCGEventLeftMouseDown) {
+            mouse_state->native_drag_taken = false;
+            mouse_state->rmb_active = false;
+        }
+
         uint8_t mod = mouse_mod_from_cgflags(CGEventGetFlags(event));
         event_loop_post(&g_event_loop, MOUSE_DOWN, (void *) CFRetain(event), mod);
 
@@ -41,7 +67,20 @@ static MOUSE_HANDLER(mouse_handler)
     } break;
     case kCGEventLeftMouseUp:
     case kCGEventRightMouseUp: {
+        if (type == kCGEventRightMouseUp && mouse_state->rmb_active) {
+            mouse_state->rmb_active = false;
+            event_loop_post(&g_event_loop, MOUSE_UP, (void *) CFRetain(event), MOUSE_RMB_DURING_DRAG);
+            return NULL;
+        }
+
         event_loop_post(&g_event_loop, MOUSE_UP, (void *) CFRetain(event), 0);
+
+        if (type == kCGEventLeftMouseUp && mouse_state->native_drag_taken) {
+            // the app already got its (synthetic) mouse-up when yabai took the drag over
+            mouse_state->native_drag_taken = false;
+            mouse_state->rmb_active = false;
+            return NULL;
+        }
 
         if (mouse_state->consume_mouse_click) {
             if (!mouse_state->drag_detected) {
@@ -58,7 +97,9 @@ static MOUSE_HANDLER(mouse_handler)
     case kCGEventLeftMouseDragged:
     case kCGEventRightMouseDragged: {
         mouse_state->drag_detected = true;
-        event_loop_post(&g_event_loop, MOUSE_DRAGGED, (void *) CFRetain(event), 0);
+        int seq = __atomic_add_fetch(&__mouse_drag_seq, 1, __ATOMIC_ACQ_REL);
+        event_loop_post(&g_event_loop, MOUSE_DRAGGED, (void *) CFRetain(event), seq);
+        if (mouse_state->native_drag_taken) return NULL;
     } break;
     case kCGEventMouseMoved: {
         uint8_t mod = mouse_mod_from_cgflags(CGEventGetFlags(event));

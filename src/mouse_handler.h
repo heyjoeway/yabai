@@ -90,6 +90,11 @@ struct mouse_state
     bool resize_float;
     bool move_dragged;
     bool drag_far;
+    bool resize_locked;
+    volatile bool window_floating;
+    volatile bool rmb_active;
+    volatile bool native_drag_taken;
+    bool rmb_resize;
     bool resize_virtual;
     CGRect resize_frame;
     bool resize_center;
@@ -134,6 +139,8 @@ bool mouse_window_can_tile_from_float(struct window *window);
 bool mouse_double_click_pending(struct mouse_state *ms, uint32_t wid);
 enum mouse_snap_zone mouse_determine_snap_zone(CGPoint point, struct view **dst_view, uint32_t *did);
 struct window_node *mouse_largest_stack(struct view *view, uint32_t exclude_wid);
+
+#define MOUSE_RMB_DURING_DRAG 0x100
 void mouse_drop_snap(struct space_manager *sm, struct window_manager *wm, struct view *src_view, struct window *window, struct view *dst_view, uint32_t did, enum mouse_snap_zone zone);
 void mouse_drop_floating_window(struct window_manager *wm, struct view *dst_view, struct window_node *dst_node, struct window *src_window, struct window *dst_window, enum mouse_drop_action action);
 void mouse_drop_no_target(struct space_manager *sm, struct window_manager *wm, struct view *src_view, struct view *dst_view, struct window *window, struct window_node *node);

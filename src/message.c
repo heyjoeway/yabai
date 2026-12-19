@@ -32,6 +32,7 @@ extern bool g_verbose;
 #define COMMAND_CONFIG_OPACITY_DURATION      "window_opacity_duration"
 #define COMMAND_CONFIG_ANIMATION_DURATION    "window_animation_duration"
 #define COMMAND_CONFIG_ANIMATION_CROSSFADE   "window_animation_crossfade"
+#define COMMAND_CONFIG_STACK_LARGE_NEW       "stack_large_new_windows"
 #define COMMAND_CONFIG_ANIMATION_EASING      "window_animation_easing"
 #define COMMAND_CONFIG_SHADOW                "window_shadow"
 #define COMMAND_CONFIG_MENUBAR_OPACITY       "menubar_opacity"
@@ -1326,6 +1327,15 @@ static void handle_domain_config(FILE *rsp, struct token domain, char *message)
                 fprintf(rsp, "%f\n", g_window_manager.window_animation_crossfade);
             } else if ((value.type == TOKEN_TYPE_FLOAT || value.type == TOKEN_TYPE_INT) && value.float_value >= 0.0f) {
                 g_window_manager.window_animation_crossfade = value.float_value;
+            } else {
+                daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
+            }
+        } else if (token_equals(command, COMMAND_CONFIG_STACK_LARGE_NEW)) {
+            struct token_value value = token_to_value(get_token(&message));
+            if (value.type == TOKEN_TYPE_INVALID) {
+                fprintf(rsp, "%f\n", g_window_manager.stack_large_new_windows);
+            } else if ((value.type == TOKEN_TYPE_FLOAT || value.type == TOKEN_TYPE_INT) && value.float_value >= 0.0f && value.float_value <= 1.0f) {
+                g_window_manager.stack_large_new_windows = value.float_value;
             } else {
                 daemon_fail(rsp, "unknown value '%.*s' given to command '%.*s' for domain '%.*s'\n", value.token.length, value.token.text, command.length, command.text, domain.length, domain.text);
             }
