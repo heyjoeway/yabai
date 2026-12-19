@@ -1805,8 +1805,14 @@ static bool mission_control_verify_active(void)
 static void mouse_rmb_resize_begin(CGPoint point)
 {
     struct window *window = g_mouse_state.window;
-    if (!window || window_manager_find_managed_window(&g_window_manager, window)) return;
-    if (g_mouse_state.current_action != MOUSE_MODE_NONE && g_mouse_state.current_action != MOUSE_MODE_MOVE) return;
+    if (!window || window_manager_find_managed_window(&g_window_manager, window)) {
+        debug("%s: ignoring right button: %s\n", __FUNCTION__, window ? "window is tiled" : "no window");
+        return;
+    }
+    if (g_mouse_state.current_action != MOUSE_MODE_NONE && g_mouse_state.current_action != MOUSE_MODE_MOVE) {
+        debug("%s: ignoring right button during action %d\n", __FUNCTION__, g_mouse_state.current_action);
+        return;
+    }
 
     CGRect frame = window_ax_frame(window);
     g_mouse_state.rmb_resize = true;

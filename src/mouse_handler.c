@@ -32,13 +32,16 @@ static MOUSE_HANDLER(mouse_handler)
     case kCGEventLeftMouseDown:
     case kCGEventRightMouseDown: {
         //
-        // NOTE: right button pressed while a floating window is being dragged with the left one:
-        // resize it for as long as the right button is held. A native title-bar drag is ended for
-        // the app (synthetic left-up) and yabai moves the window itself from then on.
+        // NOTE: right button pressed while a window is being dragged with the left one: never a
+        // plain right-click (releasing it would end the drag). For a floating window, resize it
+        // for as long as the right button is held; a native title-bar drag is ended for the app
+        // (synthetic left-up) and yabai moves the window itself from then on.
         //
-        if (type == kCGEventRightMouseDown && mouse_state->window && mouse_state->window_floating &&
-            CGEventSourceButtonState(kCGEventSourceStateHIDSystemState, kCGMouseButtonLeft)) {
-            if (!mouse_state->consume_mouse_click && !mouse_state->native_drag_taken) {
+        // The left button is tracked here rather than asked from the HID system state, which
+        // virtual HID drivers (Karabiner, LinearMouse) can leave out of date.
+        //
+        if (type == kCGEventRightMouseDown && mouse_state->left_down && mouse_state->window) {
+            if (mouse_state->window_floating && !mouse_state->consume_mouse_click && !mouse_state->native_drag_taken) {
                 CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, CGEventGetLocation(event), kCGMouseButtonLeft);
                 if (up) {
                     CGEventTapPostEvent(proxy, up);
@@ -52,6 +55,7 @@ static MOUSE_HANDLER(mouse_handler)
         }
 
         if (type == kCGEventLeftMouseDown) {
+            mouse_state->left_down = true;
             mouse_state->native_drag_taken = false;
             mouse_state->rmb_active = false;
         }
@@ -72,6 +76,8 @@ static MOUSE_HANDLER(mouse_handler)
             event_loop_post(&g_event_loop, MOUSE_UP, (void *) CFRetain(event), MOUSE_RMB_DURING_DRAG);
             return NULL;
         }
+
+        if (type == kCGEventLeftMouseUp) mouse_state->left_down = false;
 
         event_loop_post(&g_event_loop, MOUSE_UP, (void *) CFRetain(event), 0);
 

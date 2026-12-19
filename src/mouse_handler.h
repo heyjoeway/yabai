@@ -94,6 +94,7 @@ struct mouse_state
     bool resize_locked;
     volatile bool window_floating;
     volatile bool rmb_active;
+    volatile bool left_down;
     volatile bool native_drag_taken;
     bool rmb_resize;
     bool resize_virtual;
