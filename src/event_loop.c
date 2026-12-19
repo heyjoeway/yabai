@@ -1269,6 +1269,9 @@ static EVENT_HANDLER(DISPLAY_RESIZED)
 //
 // NOTE: "aero shake": shaking a floating window left/right while dragging it by its title bar
 // arms it, so it shows drop zones and tiles where it is dropped, like a modifier-drag does.
+// Every further shake in the same drag toggles that: cancel the drop, start it again, ...
+// (A tiled window's first shake floats it with drop zones off; its second one starts a drop.)
+// shake_armed is "drop zones on"; shake_count counts the shakes of this drag.
 //
 #define SHAKE_MIN_DISTANCE   40.0f  // px of travel between direction reversals
 #define SHAKE_REVERSALS      3      // reversals needed to arm
@@ -1277,24 +1280,34 @@ static EVENT_HANDLER(DISPLAY_RESIZED)
 static void mouse_shake_reset(float x)
 {
     g_mouse_state.shake_armed = false;
+    g_mouse_state.shake_count = 0;
     g_mouse_state.shake_dir = 0;
     g_mouse_state.shake_reversals = 0;
     g_mouse_state.shake_extreme_x = x;
     g_mouse_state.shake_start_time = 0;
 }
 
-static void mouse_shake_update(float x)
+static void mouse_shake_restart(float x)
 {
-    if (g_mouse_state.shake_armed) return;
+    g_mouse_state.shake_dir = 0;
+    g_mouse_state.shake_reversals = 0;
+    g_mouse_state.shake_extreme_x = x;
+    g_mouse_state.shake_start_time = 0;
+}
 
+//
+// Returns true when a shake has just been completed.
+//
+static bool mouse_shake_update(float x)
+{
     uint64_t now = read_os_timer();
     float elapsed = g_mouse_state.shake_start_time
                   ? ((float) (now - g_mouse_state.shake_start_time) / (float) read_os_freq())
                   : 0.0f;
 
     if (elapsed > SHAKE_WINDOW_SECONDS) {
-        mouse_shake_reset(x);
-        return;
+        mouse_shake_restart(x);
+        return false;
     }
 
     float extreme = g_mouse_state.shake_extreme_x;
@@ -1312,10 +1325,14 @@ static void mouse_shake_update(float x)
         g_mouse_state.shake_dir = -dir;
         g_mouse_state.shake_extreme_x = x;
         if (++g_mouse_state.shake_reversals >= SHAKE_REVERSALS) {
-            g_mouse_state.shake_armed = true;
-            debug("%s: window %d armed by shake\n", __FUNCTION__, g_mouse_state.window->id);
+            ++g_mouse_state.shake_count;
+            mouse_shake_restart(x);
+            debug("%s: window %d shaken (%d)\n", __FUNCTION__, g_mouse_state.window->id, g_mouse_state.shake_count);
+            return true;
         }
     }
+
+    return false;
 }
 
 static inline bool mouse_window_was_moved(void)
@@ -1330,7 +1347,6 @@ static inline bool mouse_window_was_moved(void)
 //
 static bool mouse_floating_window_is_armed(void)
 {
-    if (g_mouse_state.shake_floated)                              return false;
     if (!mouse_window_can_tile_from_float(g_mouse_state.window)) return false;
     if (!g_mouse_state.shake_armed)                               return false;
 
@@ -1344,7 +1360,7 @@ static bool mouse_floating_window_is_armed(void)
 
 static bool mouse_snap_candidate(struct view *src_view)
 {
-    if (g_mouse_state.shake_floated)                                          return false;
+    if (g_mouse_state.shake_count > 0 && !g_mouse_state.shake_armed)         return false;
     if (!src_view && !mouse_window_can_tile_from_float(g_mouse_state.window)) return false;
     if (g_mouse_state.current_action == MOUSE_MODE_RESIZE)                    return false;
 
@@ -2312,7 +2328,15 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
 
     if (!src_view && (g_mouse_state.current_action == MOUSE_MODE_NONE || g_mouse_state.current_action == MOUSE_MODE_MOVE) &&
         window_check_flag(g_mouse_state.window, WINDOW_FLOAT)) {
-        mouse_shake_update(point.x);
+        if (mouse_shake_update(point.x)) {
+            g_mouse_state.shake_armed = !g_mouse_state.shake_armed;
+            debug("%s: window %d drop %s by shake\n", __FUNCTION__, g_mouse_state.window->id, g_mouse_state.shake_armed ? "started" : "cancelled");
+            if (!g_mouse_state.shake_armed) {
+                mouse_clear_feedback();
+                g_mouse_state.snap_zone = MOUSE_SNAP_NONE;
+                mouse_unfade_floating_windows();
+            }
+        }
     }
 
     //
@@ -2323,8 +2347,8 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
         struct mouse_window_info shake_info;
         mouse_window_info_populate(&g_mouse_state, &shake_info);
         if (shake_info.changed_position && !shake_info.changed_size) {
-            mouse_shake_update(point.x);
-            if (g_mouse_state.shake_armed) {
+            if (mouse_shake_update(point.x)) {
+                g_mouse_state.shake_armed = false;
                 mouse_clear_feedback();
                 g_mouse_state.snap_zone = MOUSE_SNAP_NONE;
                 // any window shaken out of the layout takes the stack_pop_grid size, stacked or not

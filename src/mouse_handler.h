@@ -81,6 +81,7 @@ struct mouse_state
     int drop_threshold;
     bool drop_float;
     bool shake_armed;
+    int shake_count;
     int shake_dir;
     int shake_reversals;
     float shake_extreme_x;
