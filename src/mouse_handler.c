@@ -195,6 +195,12 @@ enum mouse_drop_action mouse_determine_drop_action(struct mouse_state *ms, struc
         // only the edges split the stack.
         //
         return MOUSE_DROP_ACTION_NONE;
+    } else if (CGRectContainsPoint(c, wp)) {
+        //
+        // NOTE: a window taken out of a stack, dropped on the center of another window, moves
+        // into that window's stack (swapping a whole stack for one window would be surprising).
+        //
+        return MOUSE_DROP_ACTION_STACK;
     } else if (triangle_contains_point(t, wp)) {
         return MOUSE_DROP_ACTION_WARP_TOP;
     } else if (triangle_contains_point(r, wp)) {
