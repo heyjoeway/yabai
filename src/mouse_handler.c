@@ -490,7 +490,17 @@ void mouse_drop_snap(struct space_manager *sm, struct window_manager *wm, struct
 
     if (zone != MOUSE_SNAP_LEFT && zone != MOUSE_SNAP_RIGHT) return;
 
-    if (src_view) {
+    if (src_view && src_view == dst_view && src_view->layout != VIEW_FLOAT) {
+        //
+        // NOTE: re-tiling on the same space: take the window out without flushing, so the other
+        // windows go straight to their final place in the one flush below instead of first
+        // growing into the space it left.
+        //
+        window_manager_adjust_layer(window, LAYER_NORMAL);
+        view_remove_window_node(src_view, window);
+        window_manager_remove_managed_window(wm, window->id);
+        window_manager_purify_window(wm, window);
+    } else if (src_view) {
         space_manager_untile_window(src_view, window);
         window_manager_remove_managed_window(wm, window->id);
         window_manager_purify_window(wm, window);
