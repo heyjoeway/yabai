@@ -2247,8 +2247,15 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
             window_manager_move_window(g_mouse_state.window, new_point.x, new_point.y);
         }
 
-        if (point.x != g_mouse_state.down_location.x || point.y != g_mouse_state.down_location.y) {
+        if (!g_mouse_state.move_dragged && (point.x != g_mouse_state.down_location.x || point.y != g_mouse_state.down_location.y)) {
             g_mouse_state.move_dragged = true;
+            //
+            // NOTE: bring the dragged window to the front of its layer. Clicking an unfocused
+            // window raises it, but one that already has focus may sit behind windows that were
+            // reordered since (e.g. the stack it was just dragged out of), and would slide under
+            // them.
+            //
+            scripting_addition_order_window(g_mouse_state.window->id, 1, 0);
         }
     } else if (g_mouse_state.current_action == MOUSE_MODE_RESIZE && g_window_manager.live_resize_proxy) {
         //

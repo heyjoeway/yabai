@@ -224,7 +224,7 @@ void mouse_drop_action_stack(struct window_manager *wm, struct view *src_view, s
         view_stack_window_node(dst_node, src_window);
         window_manager_add_managed_window(wm, src_window, dst_view);
         window_manager_adjust_layer(src_window, LAYER_BELOW);
-        scripting_addition_order_window(src_window->id, 1, dst_node->window_order[1]);
+        scripting_addition_order_window(src_window->id, 1, 0); // front: it is the stack's top window now
 
         if (g_space_manager.stack_tab_height > 0) {
             window_node_restack(dst_view, dst_node);
@@ -332,7 +332,7 @@ void mouse_drop_floating_window(struct window_manager *wm, struct view *dst_view
         view_stack_window_node(dst_node, src_window);
         window_manager_add_managed_window(wm, src_window, dst_view);
         window_manager_adjust_layer(src_window, LAYER_BELOW);
-        scripting_addition_order_window(src_window->id, 1, dst_node->window_order[1]);
+        scripting_addition_order_window(src_window->id, 1, 0); // front: it is the stack's top window now
 
         if (g_space_manager.stack_tab_height > 0) {
             window_node_restack(dst_view, dst_node);
