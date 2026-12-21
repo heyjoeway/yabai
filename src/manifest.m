@@ -76,8 +76,10 @@
 #include "space_manager.h"
 #include "window_manager.h"
 #include "mouse_handler.h"
+#include "drop_overlay.h"
 
 #include "sa.m"
+#include "drop_overlay.c"
 #include "mission_control.c"
 #include "event_loop.c"
 #include "event_signal.c"

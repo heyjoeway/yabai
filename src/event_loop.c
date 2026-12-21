@@ -1380,39 +1380,36 @@ static bool mouse_snap_candidate(struct view *src_view)
     return info.changed_position && !info.changed_size;
 }
 
+static void mouse_drop_zones_hover(struct window_node *node, int insert_dir);
+static void mouse_drop_snap_show(CGRect rect);
+
+//
+// NOTE: the "aero snap" preview shows the space the window will take: a half of the layout for
+// left/right, the largest stack for top (the whole layout when it is empty).
+//
 static void mouse_snap_feedback(struct view *view, enum mouse_snap_zone zone)
 {
-    struct window_node *root = view->root;
+    struct area r = view->root->area;
+    if (r.w <= 0 || r.h <= 0) return;
 
-    //
-    // NOTE: the top zone previews the stack the window will join.
-    //
+    bool empty = !view->root->left && !view->root->right && view->root->window_count == 0;
+    int gap = view_check_flag(view, VIEW_ENABLE_GAP) ? view->window_gap : 0;
+    CGRect rect = CGRectMake(r.x, r.y, r.w, r.h);
+
     if (zone == MOUSE_SNAP_TOP) {
         struct window_node *target = mouse_largest_stack(view, g_mouse_state.window->id);
-        if (target) root = target;
+        if (target) {
+            struct area a = target->zoom ? target->zoom->area : target->area;
+            rect = CGRectMake(a.x, a.y, a.w, a.h);
+        }
+    } else if (!empty) {
+        float half = 0.5f * (r.w - gap);
+        rect.size.width = half;
+        if (zone == MOUSE_SNAP_RIGHT) rect.origin.x = r.x + r.w - half;
     }
 
-    //
-    // NOTE: the feedback overlay is anchored to a window, so an empty space shows no preview.
-    //
-    bool can_show = root->window_count > 0 || root->left || root->right;
-    int insert_dir = zone == MOUSE_SNAP_LEFT  ? DIR_WEST
-                   : zone == MOUSE_SNAP_RIGHT ? DIR_EAST
-                   : STACK;
-
-    if (g_mouse_state.feedback_node && g_mouse_state.feedback_node != root) {
-        g_mouse_state.feedback_node->insert_dir = 0;
-        insert_feedback_destroy(g_mouse_state.feedback_node);
-        g_mouse_state.feedback_node = NULL;
-    }
-
-    if (!can_show) return;
-
-    if (root->insert_dir != insert_dir) {
-        root->insert_dir = insert_dir;
-        insert_feedback_show(root);
-        g_mouse_state.feedback_node = root;
-    }
+    mouse_drop_zones_hover(NULL, 0);
+    mouse_drop_snap_show(rect);
 }
 
 //
@@ -1613,6 +1610,114 @@ static struct window *mouse_drop_target_window(struct view *view, CGPoint point,
 // NOTE: while a window is dragged where it can be dropped onto the layout, floating windows fade
 // out so the tiles (and drop zones) behind them can be seen.
 //
+// NOTE: on-screen drop zones. While a drag is armed every tile on a visible space shows its
+// zones (see mouse_drop_zone_rects); the one under the cursor is highlighted. The overlay itself
+// lives in drop_overlay.c; this keeps which zone belongs to which tile.
+//
+struct mouse_drop_zone_entry
+{
+    struct window_node *node;
+    int insert_dir;
+};
+
+static struct mouse_drop_zone_entry g_drop_zones[DROP_OVERLAY_MAX_ZONES];
+static int g_drop_zone_count;
+static int g_drop_zone_hover = -1;
+static bool g_drop_zones_active;
+static bool g_drop_snap_shown;
+
+static struct drop_overlay_anchor mouse_drop_overlay_anchor(void)
+{
+    uint32_t wid = g_mouse_state.window ? g_mouse_state.window->id : 0;
+    return (struct drop_overlay_anchor) {
+        .rel_wid   = wid,
+        .level     = wid ? window_level(wid) : 0,
+        .sub_level = wid ? window_sub_level(wid) : 0,
+        .color     = g_window_manager.insert_feedback_color
+    };
+}
+
+static void mouse_drop_zones_activate(void)
+{
+    if (g_drop_zones_active || !g_mouse_state.window) return;
+    g_drop_zones_active = true;
+    g_drop_zone_count = 0;
+    g_drop_zone_hover = -1;
+
+    struct window *dragged = g_mouse_state.window;
+    struct view *src_view = window_manager_find_managed_window(&g_window_manager, dragged);
+    struct window_node *src_node = src_view ? view_find_window_node(src_view, dragged->id) : NULL;
+
+    static const int dirs[DROP_ZONE_COUNT] = { STACK, DIR_NORTH, DIR_EAST, DIR_SOUTH, DIR_WEST };
+    CGRect rects[DROP_OVERLAY_MAX_ZONES];
+
+    int display_count = 0;
+    uint32_t *display_list = display_manager_active_display_list(&display_count);
+    for (int d = 0; d < display_count; ++d) {
+        struct view *view = space_manager_find_view(&g_space_manager, display_space_id(display_list[d]));
+        if (!view || view->layout != VIEW_BSP || !view->root) continue;
+
+        for (struct window_node *node = window_node_find_first_leaf(view->root); node; node = window_node_find_next_leaf(node)) {
+            if (!node->window_count) continue;
+
+            // its own tile: nothing to do alone; a stack can only be split from its edges
+            bool own = node == src_node;
+            if (own && node->window_count < 2) continue;
+
+            struct area a = node->zoom ? node->zoom->area : node->area;
+            CGRect zr[DROP_ZONE_COUNT];
+            mouse_drop_zone_rects(CGRectMake(a.x, a.y, a.w, a.h), zr);
+
+            for (int z = own ? 1 : 0; z < DROP_ZONE_COUNT; ++z) {
+                if (g_drop_zone_count >= DROP_OVERLAY_MAX_ZONES) break;
+                if (zr[z].size.width <= 0 || zr[z].size.height <= 0) continue;
+                rects[g_drop_zone_count] = zr[z];
+                g_drop_zones[g_drop_zone_count++] = (struct mouse_drop_zone_entry) { node, dirs[z] };
+            }
+        }
+    }
+
+    debug("%s: %d zones\n", __FUNCTION__, g_drop_zone_count);
+    if (g_drop_zone_count) drop_overlay_set_zones(rects, g_drop_zone_count, mouse_drop_overlay_anchor());
+}
+
+static void mouse_drop_zones_hover(struct window_node *node, int insert_dir)
+{
+    int index = -1;
+    if (g_drop_zones_active && node && insert_dir) {
+        for (int i = 0; i < g_drop_zone_count; ++i) {
+            if (g_drop_zones[i].node == node && g_drop_zones[i].insert_dir == insert_dir) { index = i; break; }
+        }
+    }
+    if (index == g_drop_zone_hover) return;
+    g_drop_zone_hover = index;
+    drop_overlay_set_hover(index);
+}
+
+static void mouse_drop_snap_show(CGRect rect)
+{
+    g_drop_snap_shown = true;
+    drop_overlay_set_snap(rect, mouse_drop_overlay_anchor());
+}
+
+static void mouse_drop_snap_hide(void)
+{
+    if (!g_drop_snap_shown) return;
+    g_drop_snap_shown = false;
+    drop_overlay_hide_snap();
+}
+
+static void mouse_drop_zones_deactivate(void)
+{
+    mouse_drop_snap_hide();
+    if (!g_drop_zones_active) return;
+    g_drop_zones_active = false;
+    g_drop_zone_count = 0;
+    g_drop_zone_hover = -1;
+    drop_overlay_hide_zones();
+}
+
+//
 #define FLOAT_FADE_ALPHA    0.2f
 #define FLOAT_FADE_DURATION 0.15f
 #define FLOAT_FADE_MAX      64
@@ -1623,6 +1728,7 @@ static bool g_floats_faded;
 
 static void mouse_fade_floating_windows(uint32_t dragged_wid)
 {
+    mouse_drop_zones_activate();
     if (g_floats_faded) return;
     g_floats_faded = true;
     g_faded_window_count = 0;
@@ -1645,6 +1751,7 @@ static void mouse_fade_floating_windows(uint32_t dragged_wid)
 
 static void mouse_unfade_floating_windows(void)
 {
+    mouse_drop_zones_deactivate();
     if (!g_floats_faded) return;
     g_floats_faded = false;
 
@@ -1686,6 +1793,8 @@ static struct window *mouse_floating_drop_target(CGPoint point, struct view **ds
 
 static void mouse_clear_feedback(void)
 {
+    mouse_drop_zones_hover(NULL, 0);
+    mouse_drop_snap_hide();
     if (g_mouse_state.feedback_node) {
         g_mouse_state.feedback_node->insert_dir = 0;
         insert_feedback_destroy(g_mouse_state.feedback_node);
@@ -1714,21 +1823,8 @@ static void mouse_floating_drag_feedback(CGPoint point)
         }
     }
 
-    if (!insert_dir) {
-        mouse_clear_feedback();
-        return;
-    }
-
-    if (g_mouse_state.feedback_node && g_mouse_state.feedback_node != b_node) {
-        g_mouse_state.feedback_node->insert_dir = 0;
-        insert_feedback_destroy(g_mouse_state.feedback_node);
-    }
-
-    if (b_node->insert_dir != insert_dir) {
-        b_node->insert_dir = insert_dir;
-        insert_feedback_show(b_node);
-        g_mouse_state.feedback_node = b_node;
-    }
+    mouse_drop_snap_hide();
+    mouse_drop_zones_hover(insert_dir ? b_node : NULL, insert_dir);
 }
 
 static void mouse_floating_drop(CGPoint point)
@@ -2374,6 +2470,7 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
             if (mouse_shake_update(point.x)) {
                 g_mouse_state.shake_armed = false;
                 mouse_clear_feedback();
+                mouse_drop_zones_deactivate();
                 g_mouse_state.snap_zone = MOUSE_SNAP_NONE;
                 // any window shaken out of the layout takes the stack_pop_grid size, stacked or not
                 window_manager_make_window_floating(&g_space_manager, &g_window_manager, g_mouse_state.window, true, false);
@@ -2433,49 +2530,20 @@ static EVENT_HANDLER(MOUSE_DRAGGED)
                                            ? mouse_determine_drop_action(&g_mouse_state, a_node, window, point)
                                            : MOUSE_DROP_ACTION_NONE;
 
+        int insert_dir = 0;
         if (a_node && b_node && (a_node != b_node || (same_stack && drop_action != MOUSE_DROP_ACTION_NONE))) {
-            if (g_mouse_state.feedback_node && g_mouse_state.feedback_node != b_node) {
-                g_mouse_state.feedback_node->insert_dir = 0;
-                insert_feedback_destroy(g_mouse_state.feedback_node);
-            }
-
-            int insert_dir = 0;
             switch (drop_action) {
-            case MOUSE_DROP_ACTION_STACK: {
-                insert_dir = STACK;
-            } break;
-            case MOUSE_DROP_ACTION_SWAP: {
-                insert_dir = STACK;
-            } break;
-            case MOUSE_DROP_ACTION_WARP_TOP: {
-                insert_dir = DIR_NORTH;
-            } break;
-            case MOUSE_DROP_ACTION_WARP_RIGHT: {
-                insert_dir = DIR_EAST;
-            } break;
-            case MOUSE_DROP_ACTION_WARP_BOTTOM: {
-                insert_dir = DIR_SOUTH;
-            } break;
-            case MOUSE_DROP_ACTION_WARP_LEFT: {
-                insert_dir = DIR_WEST;
-            } break;
-            case MOUSE_DROP_ACTION_NONE: {
-                /* silence compiler warning.. */
-            } break;
-            }
-
-            if (b_node->insert_dir != insert_dir) {
-                b_node->insert_dir = insert_dir;
-                insert_feedback_show(b_node);
-                g_mouse_state.feedback_node = b_node;
-            }
-        } else if (!b_node || same_stack) {
-            if (g_mouse_state.feedback_node) {
-                g_mouse_state.feedback_node->insert_dir = 0;
-                insert_feedback_destroy(g_mouse_state.feedback_node);
-                g_mouse_state.feedback_node = NULL;
+            case MOUSE_DROP_ACTION_STACK:
+            case MOUSE_DROP_ACTION_SWAP:        insert_dir = STACK;     break;
+            case MOUSE_DROP_ACTION_WARP_TOP:    insert_dir = DIR_NORTH; break;
+            case MOUSE_DROP_ACTION_WARP_RIGHT:  insert_dir = DIR_EAST;  break;
+            case MOUSE_DROP_ACTION_WARP_BOTTOM: insert_dir = DIR_SOUTH; break;
+            case MOUSE_DROP_ACTION_WARP_LEFT:   insert_dir = DIR_WEST;  break;
+            case MOUSE_DROP_ACTION_NONE:                                break;
             }
         }
+        mouse_drop_snap_hide();
+        mouse_drop_zones_hover(insert_dir ? b_node : NULL, insert_dir);
     } else if (info.changed_size && !g_mouse_state.resize_float && src_view->layout == VIEW_BSP) {
         //
         // NOTE: live resize: move the split lines with the window's edges as it is resized.
@@ -2866,6 +2934,7 @@ static EVENT_HANDLER(SYSTEM_WOKE)
     // got its matching "up"/"exit" event. Start clean.
     //
     mission_control_verify_active();
+    mouse_drop_zones_deactivate();
     if (g_mouse_state.feedback_node) {
         g_mouse_state.feedback_node->insert_dir = 0;
         insert_feedback_destroy(g_mouse_state.feedback_node);

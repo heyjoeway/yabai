@@ -162,16 +162,75 @@ void mouse_window_info_populate(struct mouse_state *ms, struct mouse_window_info
     }
 }
 
+//
+// NOTE: drop zones of a tile: a center square (stack) and a bar along the middle of each edge
+// (split), laid out so none of them overlap, at any tile size. They are drawn while a drag is
+// armed, and are also where a drop lands: a drop outside them does nothing.
+//
+// rects: [DROP_ZONE_STACK, DROP_ZONE_NORTH, DROP_ZONE_EAST, DROP_ZONE_SOUTH, DROP_ZONE_WEST]
+//
+static inline float drop_zone_clamp(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+void mouse_drop_zone_rects(CGRect area, CGRect rects[DROP_ZONE_COUNT])
+{
+    float w = area.size.width, h = area.size.height, s = fminf(w, h);
+
+    float margin = drop_zone_clamp(0.05f * s, 10.0f, 28.0f);   // from the tile's edge
+    float gap    = drop_zone_clamp(0.04f * s,  8.0f, 20.0f);   // between zones
+    float bar    = drop_zone_clamp(0.12f * s, 28.0f, 72.0f);   // edge bar thickness
+    float center = drop_zone_clamp(0.26f * s, 48.0f, 180.0f);  // center square side
+
+    // the center square and two opposite bars must fit across the short side
+    float room = 0.5f * s - margin - gap;
+    if (bar + 0.5f * center > room) {
+        float k = room > 0 ? room / (bar + 0.5f * center) : 0.0f;
+        bar *= k;
+        center *= k;
+    }
+
+    // bars stop short of the corners, so neighbouring bars never touch
+    float h_len = fminf(drop_zone_clamp(0.36f * w, 64.0f, 360.0f), w - 2.0f * (margin + bar + gap));
+    float v_len = fminf(drop_zone_clamp(0.36f * h, 64.0f, 360.0f), h - 2.0f * (margin + bar + gap));
+    if (h_len < 0) h_len = 0;
+    if (v_len < 0) v_len = 0;
+
+    float cx = area.origin.x + 0.5f * w, cy = area.origin.y + 0.5f * h;
+    float x0 = area.origin.x, y0 = area.origin.y, x1 = x0 + w, y1 = y0 + h;
+
+    rects[DROP_ZONE_STACK] = CGRectMake(cx - 0.5f * center, cy - 0.5f * center, center, center);
+    rects[DROP_ZONE_NORTH] = CGRectMake(cx - 0.5f * h_len, y0 + margin, h_len, bar);
+    rects[DROP_ZONE_SOUTH] = CGRectMake(cx - 0.5f * h_len, y1 - margin - bar, h_len, bar);
+    rects[DROP_ZONE_WEST]  = CGRectMake(x0 + margin, cy - 0.5f * v_len, bar, v_len);
+    rects[DROP_ZONE_EAST]  = CGRectMake(x1 - margin - bar, cy - 0.5f * v_len, bar, v_len);
+}
+
+//
+// NOTE: a zone takes the cursor a little outside its drawn edge (less than half the gap, so
+// neighbouring zones still never overlap).
+//
+int mouse_drop_zone_at_point(CGRect area, CGPoint point)
+{
+    CGRect rects[DROP_ZONE_COUNT];
+    mouse_drop_zone_rects(area, rects);
+    float slop = 0.35f * drop_zone_clamp(0.04f * fminf(area.size.width, area.size.height), 8.0f, 20.0f);
+    for (int i = 0; i < DROP_ZONE_COUNT; ++i) {
+        if (rects[i].size.width <= 0 || rects[i].size.height <= 0) continue;
+        if (CGRectContainsPoint(CGRectInset(rects[i], -slop, -slop), point)) return i;
+    }
+    return -1;
+}
+
+CGRect mouse_drop_zone_area(struct window *window)
+{
+    struct view *view = window_manager_find_managed_window(&g_window_manager, window);
+    struct window_node *node = view ? view_find_window_node(view, window->id) : NULL;
+    if (!node) return window->frame;
+    struct area a = node->zoom ? node->zoom->area : node->area;
+    return CGRectMake(a.x, a.y, a.w, a.h);
+}
+
 enum mouse_drop_action mouse_determine_drop_action(struct mouse_state *ms, struct window_node *src_node, struct window *dst_window, CGPoint point)
 {
-    CGRect  f    = dst_window->frame;
-    CGPoint wp   = { point.x - f.origin.x, point.y - f.origin.y };
-    CGRect  c    = {{ 0.25f * f.size.width, 0.25f * f.size.height }, { 0.50f * f.size.width, 0.50f * f.size.height }};
-    CGPoint t[3] = {{ 0.0f, 0.0f}, { 0.5f * f.size.width, 0.5f * f.size.height }, { f.size.width, 0.0f }};
-    CGPoint r[3] = {{ f.size.width, 0.0f }, { 0.5f * f.size.width, 0.5f * f.size.height }, { f.size.width, f.size.height }};
-    CGPoint b[3] = {{ f.size.width, f.size.height }, { 0.5f * f.size.width, 0.5f * f.size.height }, { 0.0f, f.size.height }};
-    CGPoint l[3] = {{ 0.0f, f.size.height }, { 0.5f * f.size.width, 0.5f * f.size.height }, { 0.0f, 0.0f }};
-
     //
     // NOTE: src_node is NULL when the dragged window is floating; treat it as a lone window.
     //
@@ -187,28 +246,28 @@ enum mouse_drop_action mouse_determine_drop_action(struct mouse_state *ms, struc
         if (dx*dx + dy*dy < (float) ms->drop_threshold * (float) ms->drop_threshold) return MOUSE_DROP_ACTION_NONE;
     }
 
-    if ((CGRectContainsPoint(c, wp)) && (src_window_count == 1)) {
-        return ms->drop_action == MOUSE_MODE_STACK ? MOUSE_DROP_ACTION_STACK : MOUSE_DROP_ACTION_SWAP;
-    } else if ((CGRectContainsPoint(c, wp)) && src_node && (window_node_contains_window(src_node, dst_window->id))) {
-        //
-        // NOTE: dropping a stacked window onto the center of its own stack does nothing;
-        // only the edges split the stack.
-        //
-        return MOUSE_DROP_ACTION_NONE;
-    } else if (CGRectContainsPoint(c, wp)) {
-        //
-        // NOTE: a window taken out of a stack, dropped on the center of another window, moves
-        // into that window's stack (swapping a whole stack for one window would be surprising).
-        //
-        return MOUSE_DROP_ACTION_STACK;
-    } else if (triangle_contains_point(t, wp)) {
-        return MOUSE_DROP_ACTION_WARP_TOP;
-    } else if (triangle_contains_point(r, wp)) {
-        return MOUSE_DROP_ACTION_WARP_RIGHT;
-    } else if (triangle_contains_point(b, wp)) {
-        return MOUSE_DROP_ACTION_WARP_BOTTOM;
-    } else if (triangle_contains_point(l, wp)) {
-        return MOUSE_DROP_ACTION_WARP_LEFT;
+    switch (mouse_drop_zone_at_point(mouse_drop_zone_area(dst_window), point)) {
+    case DROP_ZONE_STACK: {
+        if (src_window_count == 1) {
+            return ms->drop_action == MOUSE_MODE_STACK ? MOUSE_DROP_ACTION_STACK : MOUSE_DROP_ACTION_SWAP;
+        } else if (window_node_contains_window(src_node, dst_window->id)) {
+            //
+            // NOTE: dropping a stacked window onto the center of its own stack does nothing;
+            // only the edges split the stack.
+            //
+            return MOUSE_DROP_ACTION_NONE;
+        } else {
+            //
+            // NOTE: a window taken out of a stack, dropped on the center of another window, moves
+            // into that window's stack (swapping a whole stack for one window would be surprising).
+            //
+            return MOUSE_DROP_ACTION_STACK;
+        }
+    } break;
+    case DROP_ZONE_NORTH: return MOUSE_DROP_ACTION_WARP_TOP;
+    case DROP_ZONE_EAST:  return MOUSE_DROP_ACTION_WARP_RIGHT;
+    case DROP_ZONE_SOUTH: return MOUSE_DROP_ACTION_WARP_BOTTOM;
+    case DROP_ZONE_WEST:  return MOUSE_DROP_ACTION_WARP_LEFT;
     }
 
     return MOUSE_DROP_ACTION_NONE;
