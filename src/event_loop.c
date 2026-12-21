@@ -1678,7 +1678,15 @@ static void mouse_drop_zones_activate(void)
     }
 
     debug("%s: %d zones\n", __FUNCTION__, g_drop_zone_count);
-    if (g_drop_zone_count) drop_overlay_set_zones(rects, g_drop_zone_count, mouse_drop_overlay_anchor());
+    //
+    // NOTE: the zones go above the dragged window (and every normal window), or it would hide the
+    // very zones it is over. The snap preview stays below it.
+    //
+    struct drop_overlay_anchor anchor = mouse_drop_overlay_anchor();
+    anchor.rel_wid = 0;
+    anchor.level = CGWindowLevelForKey(kCGFloatingWindowLevelKey);
+    anchor.sub_level = 0;
+    if (g_drop_zone_count) drop_overlay_set_zones(rects, g_drop_zone_count, anchor);
 }
 
 static void mouse_drop_zones_hover(struct window_node *node, int insert_dir)

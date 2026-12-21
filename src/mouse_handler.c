@@ -177,31 +177,27 @@ void mouse_drop_zone_rects(CGRect area, CGRect rects[DROP_ZONE_COUNT])
 
     float margin = drop_zone_clamp(0.05f * s, 10.0f, 28.0f);   // from the tile's edge
     float gap    = drop_zone_clamp(0.04f * s,  8.0f, 20.0f);   // between zones
-    float bar    = drop_zone_clamp(0.12f * s, 28.0f, 72.0f);   // edge bar thickness
-    float center = drop_zone_clamp(0.26f * s, 48.0f, 180.0f);  // center square side
+    float bar    = drop_zone_clamp(0.30f * s, 70.0f, 180.0f);  // edge bar thickness
 
-    // the center square and two opposite bars must fit across the short side
-    float room = 0.5f * s - margin - gap;
-    if (bar + 0.5f * center > room) {
-        float k = room > 0 ? room / (bar + 0.5f * center) : 0.0f;
-        bar *= k;
-        center *= k;
-    }
+    // leave the center at least this big across the short side
+    float min_center = drop_zone_clamp(0.20f * s, 24.0f, 160.0f);
+    float room = 0.5f * (s - min_center) - margin - gap;
+    if (bar > room) bar = room > 0 ? room : 0;
 
-    // bars stop short of the corners, so neighbouring bars never touch
-    float h_len = fminf(drop_zone_clamp(0.36f * w, 64.0f, 360.0f), w - 2.0f * (margin + bar + gap));
-    float v_len = fminf(drop_zone_clamp(0.36f * h, 64.0f, 360.0f), h - 2.0f * (margin + bar + gap));
-    if (h_len < 0) h_len = 0;
-    if (v_len < 0) v_len = 0;
-
-    float cx = area.origin.x + 0.5f * w, cy = area.origin.y + 0.5f * h;
+    //
+    // NOTE: each edge bar runs up to (a gap short of) the bars beside it, and the center fills
+    // what is left inside the four bars.
+    //
+    float in = margin + bar + gap;
     float x0 = area.origin.x, y0 = area.origin.y, x1 = x0 + w, y1 = y0 + h;
+    float h_len = fmaxf(0.0f, w - 2.0f * in);
+    float v_len = fmaxf(0.0f, h - 2.0f * in);
 
-    rects[DROP_ZONE_STACK] = CGRectMake(cx - 0.5f * center, cy - 0.5f * center, center, center);
-    rects[DROP_ZONE_NORTH] = CGRectMake(cx - 0.5f * h_len, y0 + margin, h_len, bar);
-    rects[DROP_ZONE_SOUTH] = CGRectMake(cx - 0.5f * h_len, y1 - margin - bar, h_len, bar);
-    rects[DROP_ZONE_WEST]  = CGRectMake(x0 + margin, cy - 0.5f * v_len, bar, v_len);
-    rects[DROP_ZONE_EAST]  = CGRectMake(x1 - margin - bar, cy - 0.5f * v_len, bar, v_len);
+    rects[DROP_ZONE_STACK] = CGRectMake(x0 + in, y0 + in, h_len, v_len);
+    rects[DROP_ZONE_NORTH] = CGRectMake(x0 + in, y0 + margin, h_len, bar);
+    rects[DROP_ZONE_SOUTH] = CGRectMake(x0 + in, y1 - margin - bar, h_len, bar);
+    rects[DROP_ZONE_WEST]  = CGRectMake(x0 + margin, y0 + in, bar, v_len);
+    rects[DROP_ZONE_EAST]  = CGRectMake(x1 - margin - bar, y0 + in, bar, v_len);
 }
 
 //
