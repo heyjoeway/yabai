@@ -21,5 +21,6 @@ void drop_overlay_hide_zones(void);
 void drop_overlay_set_hover(int index);
 void drop_overlay_set_snap(CGRect rect, struct drop_overlay_anchor anchor);
 void drop_overlay_hide_snap(void);
+void drop_overlay_prewarm(int count);
 
 #endif

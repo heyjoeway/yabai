@@ -42,12 +42,14 @@ static struct
     struct rgba_color color;
 
     struct drop_overlay_zone zones[DROP_OVERLAY_MAX_ZONES];
-    int zone_count;
+    int zone_count;     // zones in use (the first zone_count of the pool)
+    int pool_count;     // windows created so far; kept (ordered out) for the next drag
     struct drop_overlay_anim visibility;
     float drawn_visibility;
 
     uint32_t snap_wid;
     CGContextRef snap_context;
+    bool snap_active;
     CGRect snap_from, snap_to, snap_drawn;
     uint64_t snap_move_start;
     struct drop_overlay_anim snap_alpha;
@@ -116,17 +118,20 @@ static uint32_t drop_overlay_window_create(CGRect frame, const struct drop_overl
     return wid;
 }
 
-static void drop_overlay_window_destroy(uint32_t *wid, CGContextRef *context)
+//
+// NOTE: creating windows makes the window server work hard enough to hitch a drag, so overlay
+// windows are kept between drags and moved into place instead.
+//
+static void drop_overlay_window_place(uint32_t wid, CGRect frame, const struct drop_overlay_anchor *anchor)
 {
-    if (*context) {
-        CGContextRelease(*context);
-        *context = NULL;
-    }
-    if (*wid) {
-        SLSOrderWindow(g_drop_overlay.cid, *wid, 0, 0);
-        SLSReleaseWindow(g_drop_overlay.cid, *wid);
-        *wid = 0;
-    }
+    CFTypeRef region;
+    CGSNewRegionWithRect(&frame, &region);
+    SLSSetWindowShape(g_drop_overlay.cid, wid, 0.0f, 0.0f, region);
+    CFRelease(region);
+    SLSSetWindowAlpha(g_drop_overlay.cid, wid, 0.0f);
+    SLSSetWindowLevel(g_drop_overlay.cid, wid, anchor->level);
+    SLSSetWindowSubLevel(g_drop_overlay.cid, wid, anchor->sub_level);
+    SLSOrderWindow(g_drop_overlay.cid, wid, anchor->rel_wid ? -1 : 1, anchor->rel_wid);
 }
 
 static void drop_overlay_draw_rounded(CGContextRef context, CGSize size, float r, float g, float b, float fill_alpha, float stroke_alpha)
@@ -181,7 +186,8 @@ static void drop_overlay_draw_snap(CGRect rect)
 static void drop_overlay_destroy_zones(void)
 {
     for (int i = 0; i < g_drop_overlay.zone_count; ++i) {
-        drop_overlay_window_destroy(&g_drop_overlay.zones[i].wid, &g_drop_overlay.zones[i].context);
+        SLSSetWindowAlpha(g_drop_overlay.cid, g_drop_overlay.zones[i].wid, 0.0f);
+        SLSOrderWindow(g_drop_overlay.cid, g_drop_overlay.zones[i].wid, 0, 0);
     }
     g_drop_overlay.zone_count = 0;
 }
@@ -216,12 +222,14 @@ static bool drop_overlay_tick(void)
         }
     }
 
-    if (g_drop_overlay.snap_wid) {
+    if (g_drop_overlay.snap_active) {
         float a = drop_overlay_anim_value(&g_drop_overlay.snap_alpha, now);
         bool fading = !drop_overlay_anim_done(&g_drop_overlay.snap_alpha, now);
 
         if (!fading && g_drop_overlay.snap_alpha.to == 0.0f) {
-            drop_overlay_window_destroy(&g_drop_overlay.snap_wid, &g_drop_overlay.snap_context);
+            SLSSetWindowAlpha(g_drop_overlay.cid, g_drop_overlay.snap_wid, 0.0f);
+            SLSOrderWindow(g_drop_overlay.cid, g_drop_overlay.snap_wid, 0, 0);
+            g_drop_overlay.snap_active = false;
         } else {
             float t = drop_overlay_progress(g_drop_overlay.snap_move_start, DROP_OVERLAY_MOVE, now);
             CGRect rect = drop_overlay_rect_lerp(g_drop_overlay.snap_from, g_drop_overlay.snap_to, drop_overlay_ease_out_circ(t));
@@ -283,11 +291,20 @@ void drop_overlay_set_zones(CGRect *rects, int count, struct drop_overlay_anchor
 
         for (int i = 0; i < count; ++i) {
             CGRect rect = CGRectIntegral(copy[i]);
-            struct drop_overlay_zone *zone = &g_drop_overlay.zones[g_drop_overlay.zone_count];
-            memset(zone, 0, sizeof(*zone));
+            int n = g_drop_overlay.zone_count;
+            struct drop_overlay_zone *zone = &g_drop_overlay.zones[n];
+
+            if (n < g_drop_overlay.pool_count) {
+                drop_overlay_window_place(zone->wid, rect, &anchor);
+            } else {
+                memset(zone, 0, sizeof(*zone));
+                zone->wid = drop_overlay_window_create(rect, &anchor, &zone->context);
+                if (!zone->wid) break;
+                ++g_drop_overlay.pool_count;
+            }
+
             zone->rect = rect;
-            zone->wid = drop_overlay_window_create(rect, &anchor, &zone->context);
-            if (!zone->wid) continue;
+            zone->hover = (struct drop_overlay_anim) { 0.0f, 0.0f, now, 0.0f };
             drop_overlay_draw_zone(zone, 0.0f);
             SLSSetWindowAlpha(g_drop_overlay.cid, zone->wid, v);
             ++g_drop_overlay.zone_count;
@@ -335,16 +352,21 @@ void drop_overlay_set_snap(CGRect rect, struct drop_overlay_anchor anchor)
         CGRect target = CGRectIntegral(rect);
         g_drop_overlay.color = anchor.color;
 
-        bool shown = g_drop_overlay.snap_wid && g_drop_overlay.snap_alpha.to > 0.0f;
+        bool shown = g_drop_overlay.snap_active && g_drop_overlay.snap_alpha.to > 0.0f;
 
-        if (!g_drop_overlay.snap_wid) {
+        if (!g_drop_overlay.snap_active) {
             float s = DROP_OVERLAY_SNAP_START;
             CGRect start = {
                 { target.origin.x + 0.5f * (1.0f - s) * target.size.width, target.origin.y + 0.5f * (1.0f - s) * target.size.height },
                 { s * target.size.width, s * target.size.height }
             };
-            g_drop_overlay.snap_wid = drop_overlay_window_create(start, &anchor, &g_drop_overlay.snap_context);
-            if (!g_drop_overlay.snap_wid) return;
+            if (g_drop_overlay.snap_wid) {
+                drop_overlay_window_place(g_drop_overlay.snap_wid, start, &anchor);
+            } else {
+                g_drop_overlay.snap_wid = drop_overlay_window_create(start, &anchor, &g_drop_overlay.snap_context);
+                if (!g_drop_overlay.snap_wid) return;
+            }
+            g_drop_overlay.snap_active = true;
             g_drop_overlay.snap_drawn = CGRectNull;
             g_drop_overlay.snap_drawn_alpha = -1.0f;
             g_drop_overlay.snap_alpha = (struct drop_overlay_anim) { 0.0f, 0.0f, now, 0.0f };
@@ -366,8 +388,37 @@ void drop_overlay_hide_snap(void)
 {
     drop_overlay_init_once();
     dispatch_async(g_drop_overlay.queue, ^{
-        if (!g_drop_overlay.snap_wid) return;
+        if (!g_drop_overlay.snap_active) return;
         drop_overlay_anim_to(&g_drop_overlay.snap_alpha, 0.0f, DROP_OVERLAY_FADE_OUT, read_os_timer());
         drop_overlay_kick();
+    });
+}
+
+//
+// NOTE: create the overlay windows ahead of time (ordered out), so even the first drag does not
+// pay for creating them.
+//
+void drop_overlay_prewarm(int count)
+{
+    drop_overlay_init_once();
+    if (count > DROP_OVERLAY_MAX_ZONES) count = DROP_OVERLAY_MAX_ZONES;
+
+    dispatch_async(g_drop_overlay.queue, ^{
+        struct drop_overlay_anchor anchor = { 0 };
+        CGRect rect = { { 0, 0 }, { 8, 8 } };
+
+        for (int i = g_drop_overlay.pool_count; i < count; ++i) {
+            struct drop_overlay_zone *zone = &g_drop_overlay.zones[i];
+            memset(zone, 0, sizeof(*zone));
+            zone->wid = drop_overlay_window_create(rect, &anchor, &zone->context);
+            if (!zone->wid) break;
+            SLSOrderWindow(g_drop_overlay.cid, zone->wid, 0, 0);
+            ++g_drop_overlay.pool_count;
+        }
+
+        if (!g_drop_overlay.snap_wid) {
+            g_drop_overlay.snap_wid = drop_overlay_window_create(rect, &anchor, &g_drop_overlay.snap_context);
+            if (g_drop_overlay.snap_wid) SLSOrderWindow(g_drop_overlay.cid, g_drop_overlay.snap_wid, 0, 0);
+        }
     });
 }

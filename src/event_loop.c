@@ -1730,31 +1730,58 @@ static void mouse_drop_zones_deactivate(void)
 #define FLOAT_FADE_DURATION 0.15f
 #define FLOAT_FADE_MAX      64
 
+//
+// NOTE: the fades are sent to the scripting addition one window at a time, each a round trip to
+// the Dock, and checking which windows are on screen asks the window server about every window.
+// Doing that on the event loop stalled the drag right when the zones appeared, so it all runs
+// on its own queue. g_faded_windows belongs to that queue.
+//
 static uint32_t g_faded_windows[FLOAT_FADE_MAX];
 static int g_faded_window_count;
 static bool g_floats_faded;
+
+static dispatch_queue_t mouse_fade_queue(void)
+{
+    static dispatch_queue_t queue;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        queue = dispatch_queue_create("yabai.float-fade", DISPATCH_QUEUE_SERIAL);
+        dispatch_set_target_queue(queue, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
+    });
+    return queue;
+}
 
 static void mouse_fade_floating_windows(uint32_t dragged_wid)
 {
     mouse_drop_zones_activate();
     if (g_floats_faded) return;
     g_floats_faded = true;
-    g_faded_window_count = 0;
+
+    uint32_t *candidates = malloc(sizeof(uint32_t) * FLOAT_FADE_MAX);
+    int count = 0;
 
     table_for (struct window *window, g_window_manager.window, {
-        if (g_faded_window_count >= FLOAT_FADE_MAX) break;
+        if (count >= FLOAT_FADE_MAX) break;
         if (window->id == dragged_wid || !window->is_root || !window->is_eligible) continue;
         if (window_manager_find_managed_window(&g_window_manager, window))         continue;
         if (window->application->is_hidden || window_check_flag(window, WINDOW_MINIMIZE)) continue;
-        uint8_t ordered_in = 0;
-        SLSWindowIsOrderedIn(g_connection, window->id, &ordered_in);
-        if (!ordered_in)                                                           continue;
-        if (!space_is_visible(window_space(window->id)))                           continue;
-
-        if (scripting_addition_set_opacity(window->id, FLOAT_FADE_ALPHA, FLOAT_FADE_DURATION)) {
-            g_faded_windows[g_faded_window_count++] = window->id;
-        }
+        candidates[count++] = window->id;
     })
+
+    dispatch_async(mouse_fade_queue(), ^{
+        g_faded_window_count = 0;
+        for (int i = 0; i < count; ++i) {
+            uint8_t ordered_in = 0;
+            SLSWindowIsOrderedIn(g_connection, candidates[i], &ordered_in);
+            if (!ordered_in)                                   continue;
+            if (!space_is_visible(window_space(candidates[i]))) continue;
+
+            if (scripting_addition_set_opacity(candidates[i], FLOAT_FADE_ALPHA, FLOAT_FADE_DURATION)) {
+                g_faded_windows[g_faded_window_count++] = candidates[i];
+            }
+        }
+        free(candidates);
+    });
 }
 
 static void mouse_unfade_floating_windows(void)
@@ -1763,17 +1790,18 @@ static void mouse_unfade_floating_windows(void)
     if (!g_floats_faded) return;
     g_floats_faded = false;
 
-    for (int i = 0; i < g_faded_window_count; ++i) {
-        struct window *window = window_manager_find_window(&g_window_manager, g_faded_windows[i]);
-        if (!window) continue;
+    bool enabled = g_window_manager.enable_window_opacity;
+    uint32_t focused = g_window_manager.focused_window_id;
+    float active = g_window_manager.active_window_opacity;
+    float normal = g_window_manager.normal_window_opacity;
 
-        float opacity = 1.0f;
-        if (g_window_manager.enable_window_opacity) {
-            opacity = window->id == g_window_manager.focused_window_id ? g_window_manager.active_window_opacity : g_window_manager.normal_window_opacity;
+    dispatch_async(mouse_fade_queue(), ^{
+        for (int i = 0; i < g_faded_window_count; ++i) {
+            float opacity = enabled ? (g_faded_windows[i] == focused ? active : normal) : 1.0f;
+            scripting_addition_set_opacity(g_faded_windows[i], opacity, FLOAT_FADE_DURATION);
         }
-        scripting_addition_set_opacity(window->id, opacity, FLOAT_FADE_DURATION);
-    }
-    g_faded_window_count = 0;
+        g_faded_window_count = 0;
+    });
 }
 
 static inline bool view_is_empty_bsp(struct view *view)
