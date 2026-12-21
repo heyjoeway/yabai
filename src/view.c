@@ -192,6 +192,7 @@ static void area_make_pair(enum window_node_split split, int gap, float ratio, s
 // split, the two sides plus the gap along the split, the larger side across it.
 //
 int window_node_stack_inset(struct window_node *node, uint32_t wid, int height);
+int window_node_stack_tabs_height(struct window_node *node, int height);
 
 struct node_min_size { int w, h; };
 
@@ -206,7 +207,7 @@ static struct node_min_size window_node_min_size(struct view *view, struct windo
 
             int mw = (int) ceilf(window->min_w);
             int mh = (int) ceilf(window->min_h);
-            if (mh > 0) mh += window_node_stack_inset(node, window->id, 1 << 20);
+            if (mh > 0) mh += window_node_stack_tabs_height(node, 1 << 20);
             if (mw > r.w) r.w = mw;
             if (mh > r.h) r.h = mh;
         }
@@ -551,10 +552,15 @@ static inline bool window_id_is_ordered_in(uint32_t wid)
     return ordered_in;
 }
 
-int window_node_stack_inset(struct window_node *node, uint32_t wid, int height)
+//
+// NOTE: rank of wid among the stack's on-screen windows (0 = most recent, in front), how many are
+// on screen, and the tab height after shrinking it so the front window keeps at least half the
+// stack's height. Returns false when the stack shows no tabs.
+//
+static bool window_node_stack_metrics(struct window_node *node, uint32_t wid, int height, int *rank_out, int *count_out, int *tab_out)
 {
     int tab = g_space_manager.stack_tab_height;
-    if (tab <= 0 || node->window_count < 2) return 0;
+    if (tab <= 0 || node->window_count < 2) return false;
 
     //
     // NOTE: only windows that are on screen get a tab. Apps that "close" to the menu bar
@@ -568,20 +574,48 @@ int window_node_stack_inset(struct window_node *node, uint32_t wid, int height)
         ++n;
     }
 
-    if (rank < 0 || n < 2) return 0;
+    if (n < 2) return false;
 
-    // keep the front window at least half the height of the stack
     if (tab * (n - 1) > height / 2) tab = (height / 2) / (n - 1);
 
+    *rank_out = rank;
+    *count_out = n;
+    *tab_out = tab;
+    return true;
+}
+
+int window_node_stack_inset(struct window_node *node, uint32_t wid, int height)
+{
+    int rank, n, tab;
+    if (!window_node_stack_metrics(node, wid, height, &rank, &n, &tab) || rank < 0) return 0;
     return (n - 1 - rank) * tab;
 }
 
+//
+// NOTE: total height of the tab strip above the front window; every stacked window is that much
+// shorter than the stack.
+//
+int window_node_stack_tabs_height(struct window_node *node, int height)
+{
+    int rank, n, tab;
+    if (!window_node_stack_metrics(node, 0, height, &rank, &n, &tab)) return 0;
+    return (n - 1) * tab;
+}
+
+//
+// NOTE: every window in a stack has the front window's size; only its top differs (one tab lower
+// for each more recent window), so its title bar shows above the newer ones and the rest of it is
+// hidden behind them. Switching windows then only moves them; nothing is resized until a window
+// joins or leaves the stack. (A window the app has ordered out keeps the full area.)
+//
 struct area window_node_window_area(struct window_node *node, uint32_t wid)
 {
     struct area area = node->zoom ? node->zoom->area : node->area;
-    int inset = window_node_stack_inset(node, wid, area.h);
-    area.y += inset;
-    area.h -= inset;
+    int rank, n, tab;
+    if (window_node_stack_metrics(node, wid, area.h, &rank, &n, &tab) && rank >= 0) {
+        area.y += (n - 1 - rank) * tab;
+        area.h -= (n - 1) * tab;
+    }
     return area;
 }
 

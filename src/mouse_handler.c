@@ -507,7 +507,11 @@ void mouse_drop_snap(struct space_manager *sm, struct window_manager *wm, struct
 void mouse_drop_no_target(struct space_manager *sm, struct window_manager *wm, struct view *src_view, struct view *dst_view, struct window *window, struct window_node *node)
 {
     if (src_view->sid == dst_view->sid) {
+        // back into its own place: no crossfade
+        float crossfade = g_window_manager.window_animation_crossfade;
+        g_window_manager.window_animation_crossfade = 0.0f;
         window_node_flush(node);
+        g_window_manager.window_animation_crossfade = crossfade;
     } else {
         space_manager_untile_window(src_view, window);
         window_manager_remove_managed_window(wm, window->id);
