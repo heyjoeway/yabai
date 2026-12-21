@@ -535,6 +535,45 @@ static inline void window_manager_notify_jankyborders(struct window_animation *a
 }
 #pragma clang diagnostic pop
 
+//
+// NOTE: a window that is partly off screen can come back from the capture clipped to the part
+// that was on screen. Stretching that over the whole proxy distorts it and makes it jump when the
+// real window takes over, so draw it at its own size over the on-screen part instead (the rest of
+// the proxy stays clear). Returns the rect to draw into, in the proxy's (bottom-left) coordinates.
+//
+static CGRect window_manager_proxy_image_rect(struct window_proxy *proxy)
+{
+    CGRect f = proxy->frame;
+    CGRect full = { {0, 0}, f.size };
+
+    float iw = (float) CGImageGetWidth(proxy->image);
+    float ih = (float) CGImageGetHeight(proxy->image);
+    if (iw <= 0 || ih <= 0 || f.size.width <= 0 || f.size.height <= 0) return full;
+
+    CGRect vis = CGRectNull;
+    uint32_t count = 0;
+    CGDirectDisplayID displays[16];
+    if (CGGetActiveDisplayList(16, displays, &count) != kCGErrorSuccess) return full;
+    for (uint32_t i = 0; i < count; ++i) {
+        CGRect part = CGRectIntersection(f, CGDisplayBounds(displays[i]));
+        if (!CGRectIsNull(part) && !CGRectIsEmpty(part)) vis = CGRectUnion(vis, part);
+    }
+    if (CGRectIsNull(vis) || CGRectIsEmpty(vis) || CGRectEqualToRect(vis, f)) return full;
+
+    float ia = iw / ih;
+    float fa = f.size.width / f.size.height;
+    float va = vis.size.width / vis.size.height;
+    if (fabsf(ia - va) >= fabsf(ia - fa)) return full;
+
+    debug("%s: capture %.0fx%.0f of frame %.0fx%.0f was clipped to %.0fx%.0f on screen\n", __FUNCTION__,
+          iw, ih, f.size.width, f.size.height, vis.size.width, vis.size.height);
+
+    return (CGRect) {
+        { vis.origin.x - f.origin.x, f.size.height - (vis.origin.y - f.origin.y) - vis.size.height },
+        vis.size
+    };
+}
+
 static void window_manager_create_window_proxy(int animation_connection, float alpha, struct window_proxy *proxy)
 {
     if (!proxy->image) return;
@@ -555,7 +594,7 @@ static void window_manager_create_window_proxy(int animation_connection, float a
 
     CGRect frame = { {0, 0}, proxy->frame.size };
     CGContextClearRect(proxy->context, frame);
-    CGContextDrawImage(proxy->context, frame, proxy->image);
+    CGContextDrawImage(proxy->context, window_manager_proxy_image_rect(proxy), proxy->image);
     CGContextFlush(proxy->context);
     CFRelease(frame_region);
     CFRelease(empty_region);
