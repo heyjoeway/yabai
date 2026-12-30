@@ -2741,7 +2741,20 @@ void window_manager_stack_covering_windows(struct window_manager *wm, struct vie
 
         debug("%s: large floating window %d covers %d, moving it into the largest stack\n", __FUNCTION__, window->id, focused->id);
         window_clear_flag(window, WINDOW_FLOAT);
+
+        //
+        // NOTE: joining the focused window's stack: put it behind that window now. The animation
+        // shows snapshots in the order the windows have when it starts, so ordering them
+        // afterwards would flash this one on top. Both steps go on screen together.
+        //
+        bool behind = window_node_contains_window(target, focused->id);
+        if (behind) SLSDisableUpdate(g_connection);
         window_manager_adjust_layer(window, LAYER_BELOW);
+        if (behind) {
+            scripting_addition_order_window(window->id, -1, focused->id);
+            SLSReenableUpdate(g_connection);
+        }
+
         view_stack_window_node(target, window);
         window_manager_add_managed_window(wm, window, view);
     }
