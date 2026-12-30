@@ -105,6 +105,13 @@ struct window
     char *scratchpad;
     bool stack_ordered_out;
     float min_w, min_h;
+    struct {
+        struct area tile;       // the tile the window keeps refusing
+        CGSize size;            // the size it keeps going back to
+        uint64_t start;
+        int count;
+    } size_fight;
+    bool refuses_tiling;        // floated after a size fight; never stacked automatically again
 };
 
 enum window_flag

@@ -60,6 +60,8 @@ static void window_did_receive_focus(struct window_manager *wm, struct mouse_sta
     struct view *view = window_manager_find_managed_window(&g_window_manager, window);
     if (!view) return;
 
+    window_manager_stack_covering_windows(wm, view, window);
+
     struct window_node *node = view_find_window_node(view, window->id);
     if (node->window_count <= 1) return;
 
@@ -798,6 +800,36 @@ static EVENT_HANDLER(WINDOW_MOVED)
     }
 }
 
+//
+// NOTE: some windows (web pop-ups that call resizeTo, ...) insist on one size: yabai gives them
+// their tile's size, they go back to their own, and so on forever. Returns true once a window has
+// gone back to the same size a few times in a row while its tile stayed the same.
+//
+#define SIZE_FIGHT_COUNT   3
+#define SIZE_FIGHT_SECONDS 4.0f
+
+static bool window_is_fighting_tile_size(struct window *window, struct area tile, CGSize old_size, CGSize size)
+{
+    // apps that size in steps, and events that only moved the window, are not a fight
+    if (fabs(size.width - tile.w) <= MIN_SIZE_SLACK && fabs(size.height - tile.h) <= MIN_SIZE_SLACK) return false;
+    if (fabs(size.width - old_size.width) <= 2.0 && fabs(size.height - old_size.height) <= 2.0)      return false;
+
+    uint64_t now = read_os_timer();
+    bool same_tile = !AX_DIFF(window->size_fight.tile.w, tile.w) && !AX_DIFF(window->size_fight.tile.h, tile.h);
+    bool same_size = fabs(window->size_fight.size.width  - size.width)  <= 2.0 &&
+                     fabs(window->size_fight.size.height - size.height) <= 2.0;
+    bool recent = (float) (now - window->size_fight.start) / (float) read_os_freq() <= SIZE_FIGHT_SECONDS;
+
+    if (!window->size_fight.count || !same_tile || !same_size || !recent) {
+        window->size_fight.tile  = tile;
+        window->size_fight.size  = size;
+        window->size_fight.start = now;
+        window->size_fight.count = 0;
+    }
+
+    return ++window->size_fight.count >= SIZE_FIGHT_COUNT;
+}
+
 static EVENT_HANDLER(WINDOW_RESIZED)
 {
     uint32_t window_id = (uint32_t)(intptr_t) context;
@@ -853,6 +885,7 @@ static EVENT_HANDLER(WINDOW_RESIZED)
     }
 
     bool windowed_fullscreen = CGRectEqualToRect(window->windowed_frame, window->frame);
+    CGSize old_size = window->frame.size;
     window->frame = new_frame;
 
     // a window seen smaller than its learned minimum: the app allows that now
@@ -914,6 +947,13 @@ static EVENT_HANDLER(WINDOW_RESIZED)
                         if (mouse_double_click_pending(&g_mouse_state, window->id)) {
                             g_mouse_state.dblclick_wid = 0;
                             window_manager_make_window_floating(&g_space_manager, &g_window_manager, window, true, false);
+                        } else if (space_is_visible(view->sid) && window_is_fighting_tile_size(window, wa, old_size, new_frame.size)) {
+                            debug("%s: window %d keeps going back to %.0fx%.0f, floating it\n", __FUNCTION__, window->id, new_frame.size.width, new_frame.size.height);
+                            window->size_fight.count = 0;
+                            window->refuses_tiling = true;
+                            // what looked like a minimum size may just have been the fight
+                            window->min_w = window->min_h = 0.0f;
+                            window_manager_make_window_floating(&g_space_manager, &g_window_manager, window, true, true);
                         } else if (space_is_visible(view->sid)) {
                             //
                             // NOTE: larger than its tile: maybe the app's minimum size. Ask again
@@ -2900,6 +2940,9 @@ static EVENT_HANDLER(MIN_SIZE_PROBE)
     struct view *view = window_manager_find_managed_window(&g_window_manager, window);
     struct window_node *node = view ? view_find_window_node(view, wid) : NULL;
     if (!node) return;
+
+    // it is going back and forth between sizes (see window_is_fighting_tile_size): not a minimum
+    if (window->size_fight.count > 1) return;
 
     struct area wa = window_node_window_area(node, wid);
     CGRect f = window_ax_frame(window);

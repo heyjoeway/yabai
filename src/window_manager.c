@@ -163,6 +163,11 @@ static bool window_has_enabled_zoom_button(struct window *window)
 bool window_manager_grid_is_popup(struct window *window)
 {
     if (CGEventSourceButtonState(kCGEventSourceStateCombinedSessionState, kCGMouseButtonLeft)) return true;
+    return window_manager_is_popup(window);
+}
+
+bool window_manager_is_popup(struct window *window)
+{
     if (!window_is_standard(window))                                                         return true;
     if (!window_can_resize(window))                                                          return true;
     if (!window_has_enabled_zoom_button(window))                                             return true;
@@ -2590,6 +2595,7 @@ void window_manager_send_window_to_space(struct space_manager *sm, struct window
 static bool window_manager_is_large_floating_window(struct window *window, float fraction)
 {
     if (!window || !window->is_root || !window_check_flag(window, WINDOW_FLOAT)) return false;
+    if (window->refuses_tiling)                                                 return false;
     if (!mouse_window_can_tile_from_float(window))                              return false;
 
     uint32_t did = window_display_id(window->id);
@@ -2684,6 +2690,64 @@ int window_manager_stack_large_floating_windows(struct space_manager *sm, struct
     }
 
     return count;
+}
+
+//
+// NOTE: stack_large_covering: when a tiled window gets focus, floating windows on its space that
+// are at least that fraction of the screen wide and tall would stay on top and hide it. Move them
+// into the largest stack. `focused` keeps focus; the caller makes it the front tab if they end up
+// in its stack.
+//
+static bool window_manager_is_covering_window(struct window *window, struct view *view, float fraction)
+{
+    if (!window || !window->is_root || !window_check_flag(window, WINDOW_FLOAT)) return false;
+    if (window->refuses_tiling || window == g_mouse_state.window)               return false;
+    if (window_check_flag(window, WINDOW_FULLSCREEN))                           return false;
+
+    CGRect bounds = display_bounds_constrained(space_display_id(view->sid), false);
+    if (window->frame.size.width  < fraction * bounds.size.width)               return false;
+    if (window->frame.size.height < fraction * bounds.size.height)              return false;
+
+    if (!mouse_window_can_tile_from_float(window))                              return false;
+    if (window_space(window->id) != view->sid)                                  return false;
+
+    // it may be on its way out: the hide/minimize event can arrive after the focus change
+    if (application_is_hidden(window->application) || window_is_minimized(window)) return false;
+
+    return !window_manager_is_popup(window);
+}
+
+void window_manager_stack_covering_windows(struct window_manager *wm, struct view *view, struct window *focused)
+{
+    float fraction = wm->stack_large_covering;
+    if (fraction <= 0.0f || view->layout != VIEW_BSP || !space_is_visible(view->sid)) return;
+
+    int z_count = 0;
+    uint32_t *z_list = space_window_list(view->sid, &z_count, false);
+    if (!z_list) return;
+
+    // back to front, so the frontmost one becomes the most recent tab
+    struct window_node *target = NULL;
+    for (int i = z_count - 1; i >= 0; --i) {
+        struct window *window = window_manager_find_window(wm, z_list[i]);
+        if (window == focused || !window_manager_is_covering_window(window, view, fraction)) continue;
+
+        if (!target) target = mouse_largest_stack(view, 0);
+        if (!target || target->window_count + 1 >= NODE_MAX_WINDOW_COUNT) break;
+
+        // one that can't shrink into the stack would only be floated again
+        int tabs = g_space_manager.stack_tab_height * target->window_count;
+        if (window->min_w > target->area.w || window->min_h + tabs > target->area.h) continue;
+
+        debug("%s: large floating window %d covers %d, moving it into the largest stack\n", __FUNCTION__, window->id, focused->id);
+        window_clear_flag(window, WINDOW_FLOAT);
+        window_manager_adjust_layer(window, LAYER_BELOW);
+        view_stack_window_node(target, window);
+        window_manager_add_managed_window(wm, window, view);
+    }
+
+    // the focused window's own stack is laid out by the caller, once that window is in front
+    if (target && !window_node_contains_window(target, focused->id)) window_node_restack(view, target);
 }
 
 enum window_op_error window_manager_apply_grid(struct space_manager *sm, struct window_manager *wm, struct window *window, unsigned r, unsigned c, unsigned x, unsigned y, unsigned w, unsigned h)
